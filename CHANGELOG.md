@@ -11,6 +11,7 @@ Organization charts for agents. One new layout shape and one new optional connec
 - Arrows drawn from report to manager (every solid arrow leaves a different node and some node receives several) are stored manager to report, and the manager goes on top.
 - A later `org` batch that adds a report or a reporting line to a chart on the page lays that chart out again around its highest existing node. Nodes an agent placed move to make room (`result.moved`); locked nodes, nodes a person moved, and nodes sent with `x`/`y` stay, and their lines still reach them.
 - The connector kind is `since: 5` in the catalog. The `board_apply` tool schema lists `org`.
+- Development tooling is updated (Vite 8.4.0, Vitest 5.1.2, Playwright 1.65.1, DOMPurify 3.5.0 for the demo, `ws` 8.23.1 in the MCP example). The library's runtime dependencies are unchanged.
 
 The package lockfile matches `0.9.0`. The private MCP example stays `0.1.0`.
 
