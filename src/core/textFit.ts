@@ -101,6 +101,40 @@ export function labeledBoxSize(
 }
 
 /**
+ * The smallest box for a plain label that wraps at no more than `maxInner` px: the narrowest width
+ * that keeps the line count the cap gives, so long labels wrap into even lines instead of one wide
+ * line and a short one. `md` labels and kinds whose text area is not the whole box use
+ * {@link labeledBoxSize}.
+ */
+export function compactLabeledBoxSize(
+  kind: string,
+  text: ItemText,
+  maxInner: number,
+): { w: number; h: number } {
+  const { innerRatio, lineHeight } = boxMetrics(kind);
+  if (text.format === 'md' || innerRatio !== 1) return labeledBoxSize(kind, text);
+  const fontPx = textFontSize(text),
+    glyph = fontPx * TEXT_ADVANCE;
+  const longest = (lines: string[]) => Math.max(1, ...lines.map((line) => line.length));
+  const lines = (chars: number) => wrapPlainText(text.value, chars * glyph, fontPx);
+  const capChars = Math.max(1, Math.floor(maxInner / glyph + 1e-6));
+  const count = lines(capChars).length;
+  let low = 1,
+    high = Math.min(capChars, longest(lines(capChars)));
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (lines(mid).length <= count) high = mid;
+    else low = mid + 1;
+  }
+  const wrapped = lines(high);
+  return boxFromInner(
+    kind,
+    Math.ceil(longest(wrapped) * glyph),
+    Math.max(1, wrapped.length) * fontPx * lineHeight,
+  );
+}
+
+/**
  * Default gap when a `text` item is sent with `place` relative to another `text` item: one line of
  * the larger text. Undefined for any other pair and for placement the caller did not send.
  */

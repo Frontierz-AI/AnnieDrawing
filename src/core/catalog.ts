@@ -1,5 +1,5 @@
 /** Bump when a built-in kind is added or its create/read contract changes. */
-export const CATALOG_VERSION = 4;
+export const CATALOG_VERSION = 5;
 
 export interface KindCatalogEntry {
   kind: string;
@@ -48,10 +48,10 @@ export const KIND_CATALOG: readonly KindCatalogEntry[] = [
   },
   {
     kind: 'connector',
-    since: 2,
+    since: 5,
     w: 0,
     h: 0,
-    note: 'Bound or free link. Requires from and to. Agent creates that omit route store elbow. Compact JSON omits x/y/w/h.',
+    note: 'Bound or free link. Requires from and to. Agent creates that omit route store elbow. trunk: true on an elbow joins the trunk of its from node: one line from that node\'s bottom center to every report below it (layout shape "org" sets it). Compact JSON omits x/y/w/h.',
   },
   {
     kind: 'mark',

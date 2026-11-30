@@ -375,7 +375,7 @@
             "type": "object",
             "properties": {
               "direction": { "enum": ["right", "down"], "type": "string" },
-              "shape": { "enum": ["flow", "tree", "radial", "ring"], "type": "string" }
+              "shape": { "enum": ["flow", "tree", "radial", "ring", "org"], "type": "string" }
             },
             "required": []
           }
@@ -539,6 +539,7 @@
               "minItems": 2
             }
           },
+          "trunk": { "type": "boolean" },
           "target": { "type": "string", "minLength": 1, "maxLength": 160 },
           "mark": { "enum": ["highlight", "underline", "circle", "box"], "type": "string" },
           "match": { "type": "string", "maxLength": 100000, "minLength": 1 },

@@ -91,6 +91,13 @@ export interface Item {
     end?: 'none' | 'arrow' | 'dot';
   };
   waypoints?: [number, number][];
+  /**
+   * Elbow connector only: part of an organization chart trunk. Connectors with `trunk: true` that
+   * leave the same node share one line from its bottom center to every report below it, through
+   * one horizontal bus. Without bound automatic ends, or when a report is not below, it is an
+   * ordinary elbow.
+   */
+  trunk?: boolean;
   /** Mark only: the item it emphasizes. The mark takes its geometry from this item. */
   target?: string;
   /** Mark only: `highlight`, `underline`, `circle`, or `box`. Default `highlight`. */
@@ -228,9 +235,12 @@ export type Op =
 /**
  * Agent layout for nodes sent without `x`, `y`, or `place`. `auto` arranges each batch as a graph,
  * `none` places node by node from the arrows. An object keeps `auto` and fixes the direction or shape.
+ * `org` draws an organization chart: a top-down tree whose reporting lines share one trunk per manager.
  */
 export type AgentLayout =
-  'auto' | 'none' | { direction?: 'right' | 'down'; shape?: 'flow' | 'tree' | 'radial' | 'ring' };
+  | 'auto'
+  | 'none'
+  | { direction?: 'right' | 'down'; shape?: 'flow' | 'tree' | 'radial' | 'ring' | 'org' };
 export interface ApplyOptions {
   /** Reject the whole batch if the document changed since this session revision. */
   expectedRevision?: number;

@@ -105,6 +105,7 @@ function itemSchema(label: v.GenericSchema): v.GenericSchema {
         }),
       ),
       waypoints: v.optional(v.array(v.tuple([coordinate, coordinate]))),
+      trunk: v.optional(v.boolean()),
       target: v.optional(id),
       mark: v.optional(markType),
       match: v.optional(phrase),

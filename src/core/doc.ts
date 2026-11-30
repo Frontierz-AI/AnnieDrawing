@@ -1166,8 +1166,25 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
               attached: new Map(),
               hints: new Map(),
               batch: new Set(batch.map((op) => (op?.op === 'add' && op.item?.id) || '')),
+              sized: new Set(
+                batch.flatMap((op) =>
+                  op?.op === 'add' &&
+                  op.item?.id &&
+                  (op.item.w !== undefined || op.item.h !== undefined)
+                    ? [op.item.id]
+                    : [],
+                ),
+              ),
+              headed: new Set(
+                batch.flatMap((op) =>
+                  op?.op === 'add' && op.item?.id && op.item.heads !== undefined
+                    ? [op.item.id]
+                    : [],
+                ),
+              ),
             }
           : undefined;
+      const orgChart = typeof mode === 'object' && mode.shape === 'org';
       const adds = new Map<string, Extract<Op, { op: 'add' }>>();
       let layoutIndex = -1;
       /** Items moved to make room, with the op that moved them. */
@@ -1223,11 +1240,13 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
           });
         }
       }
-      if (layout?.pending.size && (lenient || !failures.length)) {
+      if (layout && (layout.pending.size || orgChart) && (lenient || !failures.length)) {
         const shifted: Op[] = [],
           undo: Op[] = [];
+        let rewritten = new Set<string>();
+        layoutIndex = Math.max(0, layoutIndex);
         try {
-          layoutPages(draft.pages, layout, {
+          rewritten = layoutPages(draft.pages, layout, {
             placed: (id) => !!placedBy.get(id)?.at(-1)?.[1].startsWith('agent:'),
             shift: (item, shift) => shiftItem(item, shift, shifted, undo),
             gap: options.agentPlaceGap ?? 32,
@@ -1246,7 +1265,10 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         const final = new Map(allItems(draft).map((item) => [item.id, item]));
         for (const [id, op] of adds)
           if (
-            (layout.pending.has(id) || layout.attached.has(id) || layout.hints.has(id)) &&
+            (layout.pending.has(id) ||
+              layout.attached.has(id) ||
+              layout.hints.has(id) ||
+              rewritten.has(id)) &&
             final.has(id)
           )
             op.item = clone(final.get(id)!);
