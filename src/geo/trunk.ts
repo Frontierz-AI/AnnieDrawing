@@ -6,6 +6,10 @@ import type { Box, Item, Point } from '../core/types';
 // on a short stub into its left side. Everything is derived from the stored positions, so a trunk
 // follows drags, survives reload and undo, and exports as drawn. A connector whose ends no longer
 // fit a trunk, or whose trunk would cross another node, is routed as an ordinary elbow.
+//
+// Second lines (dashed or dotted elbows into or out of a trunk tree) run between the rows: down
+// from the upper box, along the gap above the lower box's bus, and down into the lower box's top
+// beside its trunk entry. When no such route is clear they are routed as ordinary elbows.
 
 /** Highest the bus sits above the reports: half the default row gap of an organization chart. */
 export const TRUNK_DROP = 36;
@@ -90,4 +94,228 @@ export function trunkRoutes(
     }
   }
   return routes;
+}
+
+/** Whether a connector may take a second-line route: a dashed or dotted automatic elbow. */
+export function wantsSecond(item: Item): boolean {
+  return (
+    item.kind === 'connector' &&
+    item.trunk !== true &&
+    (item.style?.dash ?? 'solid') !== 'solid' &&
+    !item.hidden &&
+    item.route === 'elbow' &&
+    !item.waypoints?.length &&
+    automatic(item.from) &&
+    automatic(item.to)
+  );
+}
+
+function automatic(end: Item['from']) {
+  return !!end && 'item' in end && !end.anchor && (!end.side || end.side === 'auto');
+}
+
+/** Where trunks meet a node: the bus above it, and whether a trunk leaves its bottom center. */
+export interface TrunkNodes {
+  /** Report id to its manager's bottom edge and its bus level (undefined when it hangs straight). */
+  incoming: Map<string, { parentBottom: number; level?: number }>;
+  /** Manager ids with a trunk leaving their bottom center. */
+  outgoing: Set<string>;
+  /** Every trunk segment, for the overlap check. */
+  segments: [Point, Point][];
+}
+
+/** How the trunks of `routes` meet their nodes. */
+export function trunkNodes(ends: TrunkEnd[], routes: Map<number, Point[]>): TrunkNodes {
+  const nodes: TrunkNodes = { incoming: new Map(), outgoing: new Set(), segments: [] };
+  for (const end of ends) {
+    const points = routes.get(end.index);
+    if (!points) continue;
+    for (let i = 1; i < points.length; i++) nodes.segments.push([points[i - 1], points[i]]);
+    // A stacked report enters from the side: its top stays free, like a box with no trunk.
+    if (points.length === 3) continue;
+    nodes.outgoing.add(end.from);
+    nodes.incoming.set(end.to, {
+      parentBottom: end.parent.y + end.parent.h,
+      level: points.length === 4 ? points[1].y : undefined,
+    });
+  }
+  return nodes;
+}
+
+/**
+ * Second-line routes by connector index, for connectors with at least one end in a trunk tree
+ * whose boxes sit on different rows. Each avoids the trunk entries and shares no segment with a
+ * trunk; `blocked` reports a route through another node.
+ */
+export function secondRoutes(
+  ends: TrunkEnd[],
+  trunks: TrunkNodes,
+  blocked: (points: Point[], from: string, to: string) => boolean,
+): Map<number, Point[]> {
+  const routes = new Map<number, Point[]>();
+  const tree = (id: string) => trunks.incoming.has(id) || trunks.outgoing.has(id);
+  // Second lines keep off the trunks and off each other.
+  const taken = [...trunks.segments];
+  for (const end of ends) {
+    if (end.from === end.to || (!tree(end.from) && !tree(end.to))) continue;
+    // The connector runs from `upper` down to `lower`, or the reverse.
+    const down = end.parent.y + end.parent.h + ROOM <= end.child.y;
+    const up = end.child.y + end.child.h + ROOM <= end.parent.y;
+    if (!down && !up) continue;
+    const [upperId, lowerId] = down ? [end.from, end.to] : [end.to, end.from];
+    const [upper, lower] = down ? [end.parent, end.child] : [end.child, end.parent];
+    const bottom = upper.y + upper.h;
+    const into = trunks.incoming.get(lowerId);
+    const levels: number[] = [];
+    if (into?.level !== undefined) {
+      const ceiling = Math.max(bottom, into.parentBottom);
+      if (into.level - ceiling >= ROOM * 2) levels.push((ceiling + into.level) / 2);
+      if (lower.y - into.level >= ROOM * 2) levels.push((into.level + lower.y) / 2);
+    } else levels.push((bottom + lower.y) / 2);
+    const ux = upper.x + upper.w / 2,
+      lx = lower.x + lower.w / 2;
+    const starts = beside(upper, trunks.outgoing.has(upperId), lx),
+      targets = beside(lower, !!into, ux);
+    // The clear route that crosses the fewest trunk segments, then the shortest.
+    let best: { points: Point[]; score: number[] } | undefined;
+    for (const level of levels) {
+      if (level <= bottom || level >= lower.y) continue;
+      for (const sx of starts)
+        for (const tx of targets) {
+          const points =
+            Math.abs(sx - tx) < 1
+              ? [
+                  { x: tx, y: bottom },
+                  { x: tx, y: lower.y },
+                ]
+              : [
+                  { x: sx, y: bottom },
+                  { x: sx, y: level },
+                  { x: tx, y: level },
+                  { x: tx, y: lower.y },
+                ];
+          if (!down) points.reverse();
+          if (shares(points, taken) || blocked(points, end.from, end.to)) continue;
+          const score = [crossings(points, trunks.segments), Math.abs(sx - tx)];
+          if (
+            !best ||
+            score[0] < best.score[0] ||
+            (score[0] === best.score[0] && score[1] < best.score[1])
+          )
+            best = { points, score };
+        }
+    }
+    if (!best) continue;
+    routes.set(end.index, best.points);
+    for (let i = 1; i < best.points.length; i++) taken.push([best.points[i - 1], best.points[i]]);
+  }
+  return routes;
+}
+
+/** Where a second line may meet `box`: its center, or with a trunk there, either side of it. */
+function beside(box: Box, trunk: boolean, toward: number): number[] {
+  const center = box.x + box.w / 2;
+  if (!trunk) return [center];
+  const margin = Math.min(16, box.w / 4);
+  return [
+    Math.min(center - margin, Math.max(box.x + margin, toward)),
+    Math.min(box.x + box.w - margin, Math.max(center + margin, toward)),
+  ];
+}
+
+/** Points where a route crosses trunk segments; trunks of one manager share their bus. */
+function crossings(points: Point[], segments: [Point, Point][]): number {
+  const seen = new Set<string>();
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]];
+    for (const [c, d] of segments) {
+      const [h, v] =
+        a.y === b.y && c.x === d.x
+          ? [
+              [a, b],
+              [c, d],
+            ]
+          : a.x === b.x && c.y === d.y
+            ? [
+                [c, d],
+                [a, b],
+              ]
+            : [];
+      if (!h || !v) continue;
+      const y = h[0].y,
+        x = v[0].x;
+      if (
+        x > Math.min(h[0].x, h[1].x) &&
+        x < Math.max(h[0].x, h[1].x) &&
+        y > Math.min(v[0].y, v[1].y) &&
+        y < Math.max(v[0].y, v[1].y)
+      )
+        seen.add(`${x},${y}`);
+    }
+  }
+  return seen.size;
+}
+
+/** Whether a route runs along a trunk segment for more than a pixel. */
+function shares(points: Point[], segments: [Point, Point][]): boolean {
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]];
+    for (const [c, d] of segments) {
+      if (a.y === b.y && c.y === d.y && Math.abs(a.y - c.y) < 1) {
+        const overlap =
+          Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) -
+          Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x));
+        if (overlap > 1) return true;
+      } else if (a.x === b.x && c.x === d.x && Math.abs(a.x - c.x) < 1) {
+        const overlap =
+          Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) -
+          Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y));
+        if (overlap > 1) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The organization charts that hold any of `ids`: every node joined to them by `trunk` lines,
+ * those lines, and the boxes and lines of their second lines. Empty when no id is in a chart.
+ */
+export function chartIds(items: Item[], ids: Iterable<string>): string[] {
+  const end = (point: Item['from']) => (point && 'item' in point ? point.item : undefined);
+  const links = items.filter(
+    (item) => item.kind === 'connector' && !item.hidden && end(item.from) && end(item.to),
+  );
+  const trunkOf = new Map<string, Item[]>();
+  for (const link of links)
+    if (link.trunk === true)
+      for (const id of [end(link.from)!, end(link.to)!])
+        trunkOf.set(id, [...(trunkOf.get(id) ?? []), link]);
+  const start = new Set<string>();
+  const byLink = new Map(links.map((link) => [link.id, link]));
+  for (const id of ids) {
+    if (trunkOf.has(id)) start.add(id);
+    const link = byLink.get(id);
+    if (link?.trunk === true) start.add(end(link.from)!);
+  }
+  const chart = new Set<string>();
+  const queue = [...start];
+  for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+    if (chart.has(id)) continue;
+    chart.add(id);
+    for (const link of trunkOf.get(id) ?? []) {
+      chart.add(link.id);
+      queue.push(end(link.from)!, end(link.to)!);
+    }
+  }
+  if (!chart.size) return [];
+  // Second lines, and the boxes beside the chart that only have them.
+  for (const link of links) {
+    if (link.trunk === true) continue;
+    const [from, to] = [end(link.from)!, end(link.to)!];
+    if (!chart.has(from) && !chart.has(to)) continue;
+    chart.add(link.id);
+    for (const id of [from, to]) if (!trunkOf.has(id)) chart.add(id);
+  }
+  return [...chart];
 }

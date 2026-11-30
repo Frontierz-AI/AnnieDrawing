@@ -1172,9 +1172,15 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
                   op.item?.id &&
                   (op.item.w !== undefined || op.item.h !== undefined)
                     ? [op.item.id]
-                    : [],
+                    : op?.op === 'set' &&
+                        typeof op.id === 'string' &&
+                        op.patch &&
+                        (op.patch.w !== undefined || op.patch.h !== undefined)
+                      ? [op.id]
+                      : [],
                 ),
               ),
+              resized: new Map(),
               headed: new Set(
                 batch.flatMap((op) =>
                   op?.op === 'add' && op.item?.id && op.item.heads !== undefined
@@ -1185,6 +1191,10 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
             }
           : undefined;
       const orgChart = typeof mode === 'object' && mode.shape === 'org';
+      // Sizes before the batch, so a correction that grows a chart box lays the chart out again.
+      const sizes = layout
+        ? new Map(allItems(draft).map((item) => [item.id, [item.w, item.h]]))
+        : undefined;
       const adds = new Map<string, Extract<Op, { op: 'add' }>>();
       let layoutIndex = -1;
       /** Items moved to make room, with the op that moved them. */
@@ -1240,8 +1250,19 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
           });
         }
       }
-      if (layout && (layout.pending.size || orgChart) && (lenient || !failures.length)) {
+      if (layout && sizes)
+        for (const item of allItems(draft)) {
+          const before = sizes.get(item.id);
+          if (before && (before[0] !== item.w || before[1] !== item.h))
+            layout.resized.set(item.id, { w: before[0], h: before[1] });
+        }
+      if (
+        layout &&
+        (layout.pending.size || orgChart || layout.resized.size) &&
+        (lenient || !failures.length)
+      ) {
         const shifted: Op[] = [],
+          grown: Op[] = [],
           undo: Op[] = [];
         let rewritten = new Set<string>();
         layoutIndex = Math.max(0, layoutIndex);
@@ -1249,6 +1270,18 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
           rewritten = layoutPages(draft.pages, layout, {
             placed: (id) => !!placedBy.get(id)?.at(-1)?.[1].startsWith('agent:'),
             shift: (item, shift) => shiftItem(item, shift, shifted, undo),
+            resize: (item, size) => {
+              const before: Partial<Item> = {},
+                patch: Partial<Item> = {};
+              for (const key of ['w', 'h'] as const)
+                if (size[key] !== undefined && size[key] !== item[key]) {
+                  before[key] = item[key];
+                  patch[key] = item[key] = size[key];
+                }
+              if (!Object.keys(patch).length) return;
+              grown.push({ op: 'set', id: item.id, patch });
+              undo.push({ op: 'set', id: item.id, patch: before });
+            },
             gap: options.agentPlaceGap ?? 32,
             viewport: applyOptions.viewport,
             hint: mode,
@@ -1272,7 +1305,7 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
             final.has(id)
           )
             op.item = clone(final.get(id)!);
-        concrete.push(...shifted);
+        concrete.push(...shifted, ...grown);
         inverse.unshift(...undo.reverse());
         for (const op of shifted)
           if (op.op === 'set' && !moved.has(op.id)) moved.set(op.id, layoutIndex);

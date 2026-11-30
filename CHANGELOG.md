@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1
+
+Four fixes to organization charts, found by a host in real calls on 0.9.0. The document format stays version 2 and the kind catalog stays 5. Pages without `trunk: true` connectors lay out, route, and reveal as in 0.9.0.
+
+- A correction that changes the size of a chart box, such as a `set` that adds a lead and a head count to every label, lays the chart out again. Before, each box grew in place over its neighbors. Resized boxes are fitted to their labels at the chart width again, the boxes of each row share its height, and every manager stays centered over its reports in their order; `result.moved` lists what moved. A tree that already has `trunk: true` lines needs no `layout: { shape: 'org' }` for this, and neither does a report added to it in a later `agent:` batch. A label change that keeps the box's width and still fits its row moves nothing.
+- SVG, PNG, and JPEG exports draw trunks as the board does. `board.export` passed copies of the items to the exporter, and a copy got an ordinary elbow instead of its trunk. Any copy of a stored connector with the same ends now takes the board's route.
+- After an `agent:` batch that creates or moves boxes of an organization chart, a `created` reveal frames the whole chart, its second-line boxes included, at the zoom that fits it, below `agentRevealMinZoom` if need be. It no longer cuts the chart at 0.6 zoom on a call-sized board, flies to the one new box, or leaves moved boxes under the edge controls. It still stays put after the person pans or zooms, until `view.follow` is true again. Other batches reveal as before.
+- Second reporting lines (dashed or dotted elbows with an end in a chart) run between the rows: down from the upper box, along the gap above the lower row's bus, and into the top of the lower box beside its trunk entry, on the side that crosses fewest trunk lines. They share no segment with a trunk or with each other and never go around the chart. When a chart is laid out again, boxes an agent placed that only have second lines go back beside the root (`result.moved`). When no clear route exists between the rows, the line is an ordinary elbow.
+
+The package lockfile matches `0.9.1`. The private MCP example stays `0.1.0`.
+
 ## 0.9.0
 
 Organization charts for agents. One new layout shape and one new optional connector field; the document format stays version 2 and the kind catalog is 5. Batches sent without `layout: { shape: 'org' }` lay out and route as in 0.8.2.

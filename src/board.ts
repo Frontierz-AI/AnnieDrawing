@@ -37,6 +37,7 @@ import type {
   ViewEvent,
 } from './core/types';
 import { Stage } from './stage/stage';
+import { chartIds } from './geo/trunk';
 import {
   SpatialIndex,
   boundsOf as geometryBounds,
@@ -133,6 +134,13 @@ const shortcuts: Record<string, string> = {
   e: 'eraser',
 };
 
+/** A camera reveal waiting for the presentation: ids, a whole-page fit, or a whole chart. */
+interface Reveal {
+  ids: string[];
+  fit: boolean;
+  chart?: boolean;
+}
+
 /** Browser editor: document session, pointer input, and the public Board API. */
 export class Board {
   readonly host: HTMLElement;
@@ -188,8 +196,8 @@ export class Board {
   private agentReveal: 'none' | 'fit' | 'created';
   private revealMinZoom: number;
   private following = true;
-  private pendingReveal?: { ids: string[]; fit: boolean };
-  private revealed?: { ids: string[]; fit: boolean };
+  private pendingReveal?: Reveal;
+  private revealed?: Reveal;
 
   constructor(host: HTMLElement, options: BoardOptions = {}) {
     this.host = host;
@@ -630,8 +638,10 @@ export class Board {
         (a, b) => a.index - b.index,
       );
     }
-    if (result.ok && !options.dryRun && result.created.length) {
-      if (origin.startsWith('agent:')) {
+    if (result.ok && !options.dryRun) {
+      const agent = origin.startsWith('agent:');
+      const reveal = options.reveal ?? (agent ? this.agentReveal : 'none');
+      if (agent && result.created.length) {
         this.render();
         const name = (options.agentName ?? this.agentName)?.trim() || undefined;
         const ids = [...result.created];
@@ -642,16 +652,23 @@ export class Board {
           options.presentation?.durationMs,
         );
       }
-      const reveal = options.reveal ?? (origin.startsWith('agent:') ? this.agentReveal : 'none');
-      if (reveal !== 'none') this.queueReveal(result.created, reveal === 'fit');
+      // An organization chart is revealed whole: the batch may have moved boxes it did not create.
+      const chart =
+        agent && reveal === 'created'
+          ? chartIds(this.items, [...result.created, ...(result.moved ?? [])])
+          : [];
+      if (chart.length) this.queueReveal([...chart, ...result.created], false, true);
+      else if (reveal !== 'none' && result.created.length)
+        this.queueReveal(result.created, reveal === 'fit');
     }
     return result;
   }
-  private queueReveal(ids: string[], fit: boolean) {
+  private queueReveal(ids: string[], fit: boolean, chart = false) {
     const pending = this.pendingReveal;
     this.pendingReveal = {
       ids: [...new Set([...(pending?.ids ?? []), ...ids])],
       fit: fit || !!pending?.fit,
+      chart: chart || !!pending?.chart,
     };
     this.stage.whenPresentationIdle(() => this.flushReveal());
   }
@@ -662,12 +679,13 @@ export class Board {
     this.revealed = target;
     if (this.following) this.revealCreated(target);
   }
-  private revealCreated({ ids, fit }: { ids: string[]; fit: boolean }) {
+  private revealCreated({ ids, fit, chart }: Reveal) {
     const lens = this.stage.lens,
       onPage = ids.flatMap((id) => this.geometryLookup.get(id) ?? []);
     if (!onPage.length) return;
     // The last batch alone can crop earlier work; frame everything on this page.
     if (fit) return lens.fit(this.boundsOf(), 96, 'agent');
+    if (chart) return this.revealChart(onPage);
     const view = lens.viewport();
     if (
       lens.zoom <= 1 &&
@@ -687,6 +705,29 @@ export class Board {
       for (const end of [item.from, item.to])
         if (end && 'item' in end && this.geometryLookup.has(end.item)) near.add(end.item);
     lens.flyTo(this.boundsOf([...near]), 'agent', [this.revealMinZoom, 1]);
+  }
+  /**
+   * An organization chart is laid out for the viewport, so it is framed whole, below the reveal's
+   * lowest zoom if need be. The camera stays when every box is already clear of the edges.
+   */
+  private revealChart(items: Item[]) {
+    const lens = this.stage.lens,
+      view = lens.viewport(),
+      zoom = lens.zoom;
+    // The same margins a fit keeps, so boxes under edge controls count as out of view.
+    const mx = Math.min(96, (view.w * zoom * 0.3) / 2) / zoom,
+      my = Math.min(96, (view.h * zoom * 0.35) / 2) / zoom;
+    const inside = items.every((item) => {
+      const box = itemBounds(item, this.geometryLookup, this.outline);
+      return (
+        box.x >= view.x + mx &&
+        box.y >= view.y + my &&
+        box.x + box.w <= view.x + view.w - mx &&
+        box.y + box.h <= view.y + view.h - my
+      );
+    });
+    if (zoom <= 1 && inside) return;
+    lens.flyTo(this.boundsOf(items.map((item) => item.id)), 'agent', [0.05, 1]);
   }
   undo(options?: { origin?: string }) {
     this.cancel();
