@@ -131,6 +131,7 @@ export function minimalItem(item: Item, kindDefaults: Record<string, Partial<Ite
   if (next.rotation === 0) delete next.rotation;
   if (next.locked === false) delete next.locked;
   if (next.hidden === false) delete next.hidden;
+  if (next.trunk === false) delete next.trunk;
   if (next.style) {
     for (const key of Object.keys(next.style) as (keyof Style)[])
       if (next.style[key] === defaults[key]) delete next.style[key];

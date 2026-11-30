@@ -2,6 +2,7 @@ import type { AgentLayout, Box, Endpoint, Item, ItemText, Page, Placement } from
 import { lockedItems } from '../core/locks';
 import { textFontSize, textPlaceGap } from '../core/textFit';
 import { flattenItems, itemBounds } from '../geo/box';
+import { layoutOrg } from './org';
 import { isFlowNode, makeRoom, placeAgentItem, type BatchLinks, type PlaceShift } from './place';
 
 // Whole-batch layout for `agent:` adds sent without `x`, `y`, or a `place` beside an item that
@@ -35,16 +36,21 @@ export interface PendingLayout {
   hints: Map<string, Placement>;
   /** Ids the batch's top-level adds create. */
   batch: ReadonlySet<string>;
+  /** Adds sent with `w` or `h`. */
+  sized: ReadonlySet<string>;
+  /** Adds sent with `heads`. */
+  headed: ReadonlySet<string>;
 }
 
 /**
  * Arrange the pending nodes on every page, then move each item placed beside one of them by the
  * same amount. Existing items move only through `shift`, and only when `placed` says an agent put
- * them there; locked items and items in locked groups never move.
+ * them there; locked items and items in locked groups never move. Returns the connectors whose
+ * stored fields an organization chart changed.
  */
 export function layoutPages(
   pages: Page[],
-  { pending, attached, hints }: PendingLayout,
+  { pending, attached, hints, batch, sized, headed }: PendingLayout,
   options: {
     placed: (id: string) => boolean;
     shift: (item: Item, shift: PlaceShift) => void;
@@ -53,7 +59,9 @@ export function layoutPages(
     hint?: AgentLayout;
     links?: BatchLinks;
   },
-): void {
+): Set<string> {
+  const changed = new Set<string>();
+  const org = typeof options.hint === 'object' && options.hint.shape === 'org';
   const view = options.viewport;
   const viewport =
     view && view.w > 0 && view.h > 0 && Number.isFinite(view.w + view.h)
@@ -102,24 +110,45 @@ export function layoutPages(
       }
     }
     const nodes = [...pending].filter((id) => byId.has(id));
-    if (!nodes.length) continue;
+    // An organization chart also lays out trees whose reporting lines alone are new.
+    if (!nodes.length && !org) continue;
     const start = new Map(
       [...nodes, ...attached.keys()]
         .filter((id) => byId.has(id))
         .map((id) => [id, { x: byId.get(id)!.x, y: byId.get(id)!.y }]),
     );
     const locked = lockedItems(page.items);
-    layoutBatch({
-      items,
-      nodes,
-      free: new Set(attached.keys()),
-      movable: (item) => !locked.has(item.id) && options.placed(item.id),
-      shift: (shift) => options.shift(byId.get(shift.id)!, shift),
-      gap: options.gap,
-      viewport,
-      hint: typeof options.hint === 'object' ? options.hint : undefined,
-      hints: [...open.values()],
-    });
+    const movable = (item: Item) => !locked.has(item.id) && options.placed(item.id),
+      shift = (shift: PlaceShift) => options.shift(byId.get(shift.id)!, shift);
+    let rest = nodes;
+    if (org) {
+      const chart = layoutOrg({
+        items,
+        fresh: nodes,
+        batch,
+        sized,
+        headed,
+        isNode: (item) => isLayoutNode(item) && !attached.has(item.id),
+        movable,
+        shift,
+        gap: options.gap,
+        zoom: (box) => fitZoom(box, viewport),
+      });
+      chart.connectors.forEach((id) => changed.add(id));
+      rest = chart.rest;
+    }
+    if (rest.length)
+      layoutBatch({
+        items,
+        nodes: rest,
+        free: new Set(attached.keys()),
+        movable,
+        shift,
+        gap: options.gap,
+        viewport,
+        hint: typeof options.hint === 'object' && !org ? options.hint : undefined,
+        hints: [...open.values()],
+      });
     const translate = (item: Item, dx: number, dy: number) => {
       item.x += dx;
       item.y += dy;
@@ -132,6 +161,7 @@ export function layoutPages(
       if (item && target && from) translate(item, target.x - from.x, target.y - from.y);
     }
   }
+  return changed;
 }
 
 interface BatchLayout {

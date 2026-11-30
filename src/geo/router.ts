@@ -12,6 +12,7 @@ import {
 import { labelSize, placeLabel } from './label';
 import { distance, rotatePoint } from './vec';
 import { isOverlay } from '../core/mark';
+import { trunkRoutes, wantsTrunk, type TrunkEnd } from './trunk';
 
 const CLEAR = 16;
 /** Parallel lanes of different connectors stay at least this far apart. */
@@ -183,6 +184,8 @@ interface LaneEntry extends Entry {
   owner: number;
   first: boolean;
   last: boolean;
+  /** A trunk lane: derived before the pass, so every connector keeps clear of it. */
+  fixed?: boolean;
 }
 /** What a route avoids: node boxes, and the lanes of connectors before `limit` in document order. */
 interface Field {
@@ -191,6 +194,8 @@ interface Field {
   labels: RBush<Entry & { owner: number }>;
   limit: number;
 }
+/** Lanes a route in progress sees: those routed before it, and every trunk. */
+const seen = (lane: LaneEntry, area: Field) => lane.fixed || lane.owner < area.limit;
 const around = (a: Point, b: Point, pad = 0): Entry => ({
   minX: Math.min(a.x, b.x) - pad,
   minY: Math.min(a.y, b.y) - pad,
@@ -213,11 +218,19 @@ function field(items: Item[]): Field {
   return { nodes, lanes: new RBush(), labels: new RBush(), limit: Infinity };
 }
 
-function reserve(area: Field, points: Point[], owner: number): void {
+function reserve(area: Field, points: Point[], owner: number, fixed = false): void {
   area.lanes.load(
     points.slice(1).map((b, i) => {
       const a = points[i];
-      return { ...around(a, b), a, b, owner, first: !i, last: i === points.length - 2 };
+      return {
+        ...around(a, b),
+        a,
+        b,
+        owner,
+        first: !i,
+        last: i === points.length - 2,
+        ...(fixed ? { fixed } : {}),
+      };
     }),
   );
 }
@@ -268,7 +281,7 @@ function tangle(points: Point[], area: Field): number {
     const a = points[i - 1],
       b = points[i];
     for (const lane of area.lanes.search(around(a, b, LANE)))
-      if (lane.owner < area.limit)
+      if (seen(lane, area))
         count += +crosses(a, b, i === 1, i === points.length - 1, lane) + +crowds(a, b, lane);
   }
   return count;
@@ -402,7 +415,7 @@ function fallbackFraction(item: Item, side: Side, count: number, area: Field): n
       .search(around(p, p, LANE))
       .some(
         (lane) =>
-          lane.owner < area.limit &&
+          seen(lane, area) &&
           ((lane.first && distance(lane.a, p) < LANE) || (lane.last && distance(lane.b, p) < LANE)),
       );
   };
@@ -493,6 +506,7 @@ function attach(
   lookup: ItemLookup,
   outline?: OutlineResolver,
   nodes?: RBush<NodeEntry>,
+  trunks?: ReadonlyMap<number, Point[]>,
 ): Map<number, Ends> {
   const ends = new Map<number, Ends>(),
     votes = new Map<string, number>(),
@@ -516,7 +530,8 @@ function attach(
       item.kind !== 'connector' ||
       item.hidden ||
       item.route !== 'elbow' ||
-      item.waypoints?.length
+      item.waypoints?.length ||
+      trunks?.has(index)
     )
       return;
     const a = bounds(item.from),
@@ -735,7 +750,7 @@ function bestElbow(
             for (const node of area.nodes.search(around(raw[i - 1], raw[i], CLEAR)))
               near.set(node, CLEAR);
             for (const lane of area.lanes.search(around(raw[i - 1], raw[i], LANE)))
-              if (lane.owner < area.limit) near.set(lane, LANE);
+              if (seen(lane, area)) near.set(lane, LANE);
           }
         const tried = [...near]
           .slice(0, 16)
@@ -767,12 +782,14 @@ function connectorGeometry(
   outline: OutlineResolver | undefined,
   area?: Field,
   ends?: Ends,
+  trunk?: Point[],
 ): ConnectorGeometry {
-  const start = resolveEndpoint(item.from, item.to, lookup, outline),
-    end = resolveEndpoint(item.to, item.from, lookup, outline);
+  const start = trunk?.[0] ?? resolveEndpoint(item.from, item.to, lookup, outline),
+    end = trunk?.at(-1) ?? resolveEndpoint(item.to, item.from, lookup, outline);
   let points = [start, ...(item.waypoints ?? []).map(([x, y]) => ({ x, y })), end],
     d = '';
-  if (item.route === 'elbow' && !item.waypoints?.length) {
+  if (trunk) points = trunk;
+  else if (item.route === 'elbow' && !item.waypoints?.length) {
     points = clearElbow(
       item,
       lookup,
@@ -826,6 +843,8 @@ interface LanePass {
   index: Map<string, number>;
   area: Field;
   ends: Map<number, Ends>;
+  /** Trunk routes by index, derived from positions alone before any other connector is routed. */
+  trunks: Map<number, Point[]>;
   /** Items routed and labelled so far, in order. */
   routed: number;
   labelled: number;
@@ -850,13 +869,14 @@ const laneFields = (item: Item): unknown[] => [
   item.to,
   item.waypoints,
   item.text,
+  item.trunk,
 ];
 
 /** Every route and label call checks the whole lookup, so the check reads fields directly. */
 function samePass(pass: LanePass, items: Item[], outline?: OutlineResolver): boolean {
   if (pass.outline !== outline || pass.items.length !== items.length) return false;
   const s = pass.signature;
-  for (let i = 0, f = 0; i < items.length; i++, f += 14) {
+  for (let i = 0, f = 0; i < items.length; i++, f += 15) {
     const item = items[i];
     if (
       s[f] !== item ||
@@ -872,7 +892,8 @@ function samePass(pass: LanePass, items: Item[], outline?: OutlineResolver): boo
       s[f + 10] !== item.from ||
       s[f + 11] !== item.to ||
       s[f + 12] !== item.waypoints ||
-      s[f + 13] !== item.text
+      s[f + 13] !== item.text ||
+      s[f + 14] !== item.trunk
     )
       return false;
   }
@@ -884,6 +905,8 @@ function lanePass(lookup: object, items: Item[], outline?: OutlineResolver): Lan
   if (cached && samePass(cached, items, outline)) return cached;
   const map = new Map(items.map((node) => [node.id, node])),
     area = field(items);
+  const trunks = pageTrunks(items, map, area, outline);
+  for (const [index, points] of trunks) reserve(area, points, index, true);
   const pass: LanePass = {
     outline,
     items,
@@ -891,7 +914,8 @@ function lanePass(lookup: object, items: Item[], outline?: OutlineResolver): Lan
     map,
     index: new Map([...items.entries()].reverse().map(([i, node]) => [node.id, i])),
     area,
-    ends: attach(items, map, outline, area.nodes),
+    ends: attach(items, map, outline, area.nodes, trunks),
+    trunks,
     routed: 0,
     labelled: 0,
     routes: new Map(),
@@ -908,15 +932,18 @@ function advance(pass: LanePass, stop: number): void {
       previous = pass.items[index];
     if (previous.kind !== 'connector' || previous.hidden) continue;
     pass.area.limit = index;
+    const trunk = pass.trunks.get(index);
     const geometry = connectorGeometry(
       previous,
       pass.map,
       pass.outline,
       pass.area,
       pass.ends.get(index),
+      trunk,
     );
     pass.routes.set(index, geometry);
-    reserve(pass.area, geometry.points, index);
+    // Trunk lanes were reserved before the pass.
+    if (!trunk) reserve(pass.area, geometry.points, index);
   }
 }
 
@@ -936,12 +963,36 @@ export function routeConnector(
 ): ConnectorGeometry {
   if (item.route !== 'elbow' || item.waypoints?.length)
     return connectorGeometry(item, lookup, outline);
-  if (!lookup || typeof lookup === 'function')
-    return connectorGeometry(item, lookup ?? new Map(), outline);
+  if (!lookup || typeof lookup === 'function') {
+    // Without a list of items there are no siblings: the trunk is this connector alone.
+    const trunk = lookup && pageTrunks([item], lookup, field([]), outline).get(0);
+    return connectorGeometry(item, lookup ?? new Map(), outline, undefined, undefined, trunk);
+  }
   // Reserve lanes in document order: every connector before this one routes first.
   const { pass, index } = locate(item, lookup, outline);
   if (pass.items[index] === item && pass.routes.has(index)) return pass.routes.get(index)!;
   return connectorGeometry(item, pass.map, outline, pass.area, pass.ends.get(index));
+}
+
+/** Trunk routes of the connectors in `items` that ask for one and whose ends allow it. */
+function pageTrunks(
+  items: Item[],
+  lookup: ItemLookup,
+  area: Field,
+  outline?: OutlineResolver,
+): Map<number, Point[]> {
+  const ends: TrunkEnd[] = [];
+  items.forEach((item, index) => {
+    if (!wantsTrunk(item)) return;
+    const from = (item.from as { item: string }).item,
+      to = (item.to as { item: string }).item;
+    const parent = endpointItem(from, lookup, outline),
+      child = endpointItem(to, lookup, outline);
+    if (!parent || !child || parent.rotation || child.rotation) return;
+    ends.push({ index, from, to, parent, child });
+  });
+  if (!ends.length) return new Map();
+  return trunkRoutes(ends, (points, from, to) => nodeCost(points, area, from, to)[0] > 0);
 }
 
 /**

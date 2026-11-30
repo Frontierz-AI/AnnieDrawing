@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import {
+  CATALOG_VERSION,
   createDoc,
   itemBounds,
   kindsSince,
@@ -533,7 +534,7 @@ describe('mark lifecycle', () => {
       /^ {2}m1: circle on notes "Exactly 1 trial run"$/m,
     );
     const catalog = kindsSince(3);
-    expect(catalog.version).toBe(4);
+    expect(catalog.version).toBe(CATALOG_VERSION);
     expect(catalog.kinds.find((kind) => kind.kind === 'mark')).toMatchObject({ since: 4 });
     expect(doc.kindsSince(3).kinds.map((kind) => kind.kind)).toContain('mark');
   });

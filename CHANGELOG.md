@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0
+
+Organization charts for agents. One new layout shape and one new optional connector field; the document format stays version 2 and the kind catalog is 5. Batches sent without `layout: { shape: 'org' }` lay out and route as in 0.8.2.
+
+- `apply(ops, { origin: 'agent:…', layout: { shape: 'org' } })` draws the batch as an organization chart: one row per level, every manager centered over its reports, reports in the order their arrows were sent, and no interleaved subtrees. Dashed or dotted arrows are second reporting lines: they never rank or reorder a row, and a box that only has those sits on the root row beside the root.
+- Each manager's reporting lines share one trunk: down from the manager's bottom center, along one horizontal bus, and into the top center of every report. The lines stay separate connectors, so selection, removal, undo, and `describe()` still work per relation. They are stored with the new connector field `trunk: true`, and the trunk is derived from positions, so it follows drags and is the same after reload and in the SVG, PNG, and JPEG exports. A report dragged above its manager gets an ordinary elbow. 0.8 readers keep `trunk` and draw ordinary elbows.
+- Connectors an `org` batch creates without `heads` are stored without arrowheads.
+- New chart boxes sent without `w` or `h` fit their label at about 220 px of text, and the boxes of a row share its height. When the chart would read below 0.6 zoom in the viewport, managers whose reports have no reports stack them in a column on a spine. A company of 11 boxes reads at 0.67 at 1280×760 and 0.50 at 920×455.
+- Arrows drawn from report to manager (every solid arrow leaves a different node and some node receives several) are stored manager to report, and the manager goes on top.
+- A later `org` batch that adds a report or a reporting line to a chart on the page lays that chart out again around its highest existing node. Nodes an agent placed move to make room (`result.moved`); locked nodes, nodes a person moved, and nodes sent with `x`/`y` stay, and their lines still reach them.
+- The connector kind is `since: 5` in the catalog. The `board_apply` tool schema lists `org`.
+
+The package lockfile matches `0.9.0`. The private MCP example stays `0.1.0`.
+
 ## 0.8.2
 
 - Replacing a group's children removes marks on discarded descendants in the same edit. The result lists the removed IDs, and undo restores the marks in their original stacking order.

@@ -12,7 +12,7 @@ const ApplySchema = v.object({
       v.picklist(['auto', 'none']),
       v.object({
         direction: v.optional(v.picklist(['right', 'down'])),
-        shape: v.optional(v.picklist(['flow', 'tree', 'radial', 'ring'])),
+        shape: v.optional(v.picklist(['flow', 'tree', 'radial', 'ring', 'org'])),
       }),
     ]),
   ),

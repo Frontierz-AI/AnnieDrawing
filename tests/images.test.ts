@@ -239,7 +239,7 @@ describe('pending images', () => {
   });
 
   it('bumps the catalog for image', () => {
-    expect(CATALOG_VERSION).toBe(4);
+    expect(CATALOG_VERSION).toBeGreaterThanOrEqual(4);
     expect(KIND_CATALOG.find((entry) => entry.kind === 'image')!.since).toBe(4);
   });
 });
