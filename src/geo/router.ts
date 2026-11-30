@@ -1025,7 +1025,14 @@ function pageTrunks(
     nodeCost(points, area, from, to)[0] > 0;
   const routes = trunkRoutes(ends, blocked);
   if (seconds.length && routes.size)
-    for (const [index, points] of secondRoutes(seconds, trunkNodes(ends, routes), blocked))
+    for (const [index, points] of secondRoutes(
+      seconds,
+      trunkNodes(ends, routes),
+      (points, from, to) => {
+        const [hits, crowd] = nodeCost(points, area, from, to);
+        return hits ? Infinity : crowd;
+      },
+    ))
       routes.set(index, points);
   return routes;
 }

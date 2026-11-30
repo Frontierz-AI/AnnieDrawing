@@ -652,10 +652,11 @@ export class Board {
           options.presentation?.durationMs,
         );
       }
-      // An organization chart is revealed whole: the batch may have moved boxes it did not create.
+      // An organization chart is revealed whole: the batch may have moved or resized boxes it did
+      // not create.
       const chart =
         agent && reveal === 'created'
-          ? chartIds(this.items, [...result.created, ...(result.moved ?? [])])
+          ? chartIds(this.items, [...result.created, ...(result.moved ?? []), ...result.updated])
           : [];
       if (chart.length) this.queueReveal([...chart, ...result.created], false, true);
       else if (reveal !== 'none' && result.created.length)

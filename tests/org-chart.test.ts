@@ -461,4 +461,52 @@ describe('organization chart corrections', () => {
     expect(result.moved ?? []).toEqual([]);
     expect(itemsOf(doc).some((item) => item.trunk)).toBe(false);
   });
+
+  it('lines drawn from reports to their manager are read upward without the hint', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o3, ORG);
+    const result = doc.apply(
+      [
+        node('it', 'IT'),
+        node('qa', 'Quality'),
+        { op: 'add', item: { id: 'u1', kind: 'arrow', from: 'it', to: 'gm' } },
+        { op: 'add', item: { id: 'u2', kind: 'arrow', from: 'qa', to: 'gm' } },
+      ],
+      FELLOW,
+    );
+    expect(result.errors).toEqual([]);
+    for (const id of ['u1', 'u2']) {
+      const link = doc.get(id)!;
+      expect((link.from as { item: string }).item, id).toBe('gm');
+      expect(link.trunk, id).toBe(true);
+    }
+    expect(doc.get('it')!.y).toBe(doc.get('fin')!.y);
+    expect(trunks(doc)).toContain('gm');
+    clean(doc);
+  });
+
+  it('a second line reaches a stacked report between the rows', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o2, { ...ORG, viewport: CALL });
+    doc.apply(
+      [
+        node('gl', 'Group legal'),
+        {
+          op: 'add',
+          item: { id: 'd9', kind: 'arrow', from: 'gl', to: 'legal', style: { dash: 'dashed' } },
+        },
+      ],
+      { ...ORG, viewport: CALL },
+    );
+    clean(doc);
+    expect(secondLines(doc, 'gm')).toBe(1);
+    // Down from the box, along a gap between rows, into the top of the stacked report.
+    const legal = doc.get('legal')!,
+      gl = doc.get('gl')!,
+      gm = doc.get('gm')!,
+      points = routeConnector(doc.get('d9')!, itemsOf(doc)).points;
+    expect(points[0].y).toBe(gl.y + gl.h);
+    expect(points.at(-1)!.y).toBe(legal.y);
+    for (const y of horizontals(points)) expect(y).toBeGreaterThan(gm.y + gm.h);
+  });
 });

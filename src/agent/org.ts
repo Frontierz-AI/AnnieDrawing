@@ -105,21 +105,27 @@ export function layoutOrg(input: OrgLayout): OrgResult {
   );
 
   // Reporting lines drawn from each report to its manager: every node reports to at most one
-  // other and someone has two or more reports. They are stored from manager to report.
+  // other and someone has two or more reports. They are stored from manager to report. Without
+  // the hint, only lines that touch a tree with trunks are read this way.
   const sent = links.filter((link) => batch.has(link.id) && solid(link));
+  const trunked = new Set(
+    links.flatMap((link) => (link.trunk ? [endId(link.from)!, endId(link.to)!] : [])),
+  );
+  const drawn = input.implicit
+    ? sent.filter((link) => trunked.has(endId(link.from)!) || trunked.has(endId(link.to)!))
+    : sent;
   const outs = new Map<string, number>(),
     ins = new Map<string, number>();
-  for (const link of sent) {
+  for (const link of drawn) {
     outs.set(endId(link.from)!, (outs.get(endId(link.from)!) ?? 0) + 1);
     ins.set(endId(link.to)!, (ins.get(endId(link.to)!) ?? 0) + 1);
   }
   if (
-    !input.implicit &&
-    sent.length > 1 &&
+    drawn.length > 1 &&
     [...outs.values()].every((n) => n === 1) &&
     [...ins.values()].some((n) => n > 1)
   )
-    for (const link of sent) {
+    for (const link of drawn) {
       [link.from, link.to] = [link.to, link.from];
       if (link.heads) link.heads = { start: link.heads.end, end: link.heads.start };
       changed.add(link.id);

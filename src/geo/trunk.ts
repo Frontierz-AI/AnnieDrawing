@@ -120,20 +120,30 @@ export interface TrunkNodes {
   incoming: Map<string, { parentBottom: number; level?: number }>;
   /** Manager ids with a trunk leaving their bottom center. */
   outgoing: Set<string>;
+  /** Reports stacked on a spine: in the tree, with their top free. */
+  stacked: Set<string>;
   /** Every trunk segment, for the overlap check. */
   segments: [Point, Point][];
 }
 
 /** How the trunks of `routes` meet their nodes. */
 export function trunkNodes(ends: TrunkEnd[], routes: Map<number, Point[]>): TrunkNodes {
-  const nodes: TrunkNodes = { incoming: new Map(), outgoing: new Set(), segments: [] };
+  const nodes: TrunkNodes = {
+    incoming: new Map(),
+    outgoing: new Set(),
+    stacked: new Set(),
+    segments: [],
+  };
   for (const end of ends) {
     const points = routes.get(end.index);
     if (!points) continue;
     for (let i = 1; i < points.length; i++) nodes.segments.push([points[i - 1], points[i]]);
-    // A stacked report enters from the side: its top stays free, like a box with no trunk.
-    if (points.length === 3) continue;
     nodes.outgoing.add(end.from);
+    // A stacked report enters from the side: its top stays free, like a box with no trunk.
+    if (points.length === 3) {
+      nodes.stacked.add(end.to);
+      continue;
+    }
     nodes.incoming.set(end.to, {
       parentBottom: end.parent.y + end.parent.h,
       level: points.length === 4 ? points[1].y : undefined,
@@ -145,17 +155,26 @@ export function trunkNodes(ends: TrunkEnd[], routes: Map<number, Point[]>): Trun
 /**
  * Second-line routes by connector index, for connectors with at least one end in a trunk tree
  * whose boxes sit on different rows. Each avoids the trunk entries and shares no segment with a
- * trunk; `blocked` reports a route through another node.
+ * trunk; `crowd` counts the nodes a route passes close to, and is infinite through a node.
  */
 export function secondRoutes(
   ends: TrunkEnd[],
   trunks: TrunkNodes,
-  blocked: (points: Point[], from: string, to: string) => boolean,
+  crowd: (points: Point[], from: string, to: string) => number,
 ): Map<number, Point[]> {
   const routes = new Map<number, Point[]>();
-  const tree = (id: string) => trunks.incoming.has(id) || trunks.outgoing.has(id);
+  const tree = (id: string) =>
+    trunks.incoming.has(id) || trunks.outgoing.has(id) || trunks.stacked.has(id);
   // Second lines keep off the trunks and off each other.
   const taken = [...trunks.segments];
+  // Halfway between each manager and its bus: the gaps above the rows of every chart.
+  const gaps = [
+    ...new Set(
+      [...trunks.incoming.values()].flatMap(({ parentBottom, level }) =>
+        level !== undefined && level - parentBottom >= ROOM * 2 ? [(parentBottom + level) / 2] : [],
+      ),
+    ),
+  ];
   for (const end of ends) {
     if (end.from === end.to || (!tree(end.from) && !tree(end.to))) continue;
     // The connector runs from `upper` down to `lower`, or the reverse.
@@ -171,12 +190,15 @@ export function secondRoutes(
       const ceiling = Math.max(bottom, into.parentBottom);
       if (into.level - ceiling >= ROOM * 2) levels.push((ceiling + into.level) / 2);
       if (lower.y - into.level >= ROOM * 2) levels.push((into.level + lower.y) / 2);
-    } else levels.push((bottom + lower.y) / 2);
+    } else levels.push((bottom + lower.y) / 2, lower.y - ROOM * 2);
+    // A box several rows down may be reached along the gap above any row in between.
+    levels.push(...gaps);
     const ux = upper.x + upper.w / 2,
       lx = lower.x + lower.w / 2;
     const starts = beside(upper, trunks.outgoing.has(upperId), lx),
       targets = beside(lower, !!into, ux);
-    // The clear route that crosses the fewest trunk segments, then the shortest.
+    // The clear route that passes fewest nodes closely, then crosses fewest trunks, then meets
+    // centers, then the shortest.
     let best: { points: Point[]; score: number[] } | undefined;
     for (const level of levels) {
       if (level <= bottom || level >= lower.y) continue;
@@ -195,14 +217,14 @@ export function secondRoutes(
                   { x: tx, y: lower.y },
                 ];
           if (!down) points.reverse();
-          if (shares(points, taken) || blocked(points, end.from, end.to)) continue;
-          const score = [crossings(points, trunks.segments), Math.abs(sx - tx)];
-          if (
-            !best ||
-            score[0] < best.score[0] ||
-            (score[0] === best.score[0] && score[1] < best.score[1])
-          )
-            best = { points, score };
+          if (shares(points, taken)) continue;
+          const near = crowd(points, end.from, end.to);
+          if (!Number.isFinite(near)) continue;
+          // A box without a trunk is met at its center unless that is crowded.
+          const off =
+            +(sx !== starts[0] && starts.length > 2) + +(tx !== targets[0] && targets.length > 2);
+          const score = [near, crossings(points, trunks.segments), off, Math.abs(sx - tx)];
+          if (!best || better(score, best.score)) best = { points, score };
         }
     }
     if (!best) continue;
@@ -212,11 +234,20 @@ export function secondRoutes(
   return routes;
 }
 
-/** Where a second line may meet `box`: its center, or with a trunk there, either side of it. */
+/** Whether `score` is lower than `than`, comparing entries in order. */
+function better(score: number[], than: number[]): boolean {
+  for (let i = 0; i < score.length; i++) if (score[i] !== than[i]) return score[i] < than[i];
+  return false;
+}
+
+/**
+ * Where a second line may meet `box`: its center first, or near either end when the center is
+ * crowded. With a trunk at the center, either side of it, as close to `toward` as allowed.
+ */
 function beside(box: Box, trunk: boolean, toward: number): number[] {
-  const center = box.x + box.w / 2;
-  if (!trunk) return [center];
-  const margin = Math.min(16, box.w / 4);
+  const center = box.x + box.w / 2,
+    margin = Math.min(16, box.w / 4);
+  if (!trunk) return [center, box.x + margin, box.x + box.w - margin];
   return [
     Math.min(center - margin, Math.max(box.x + margin, toward)),
     Math.min(box.x + box.w - margin, Math.max(center + margin, toward)),
