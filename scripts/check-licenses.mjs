@@ -27,5 +27,5 @@ for (const name of ['package-lock.json', 'examples/mcp/package-lock.json']) {
   }
 }
 console.log(
-  `License check passed: ${count} locked packages; ${Object.keys(manifest.dependencies).length} direct runtime dependencies. DOMPurify uses the Apache-2.0 option; OFL applies to demo fonts only; MPL-2.0 applies to Vite's Lightning CSS toolchain; 0BSD applies to tslib, an optional dependency of Rolldown's WebAssembly fallback.`,
+  `License check passed: ${count} locked packages; ${Object.keys(manifest.dependencies).length} direct runtime dependencies. DOMPurify uses the Apache-2.0 option; OFL applies to demo fonts only; MPL-2.0 applies to Vite's Lightning CSS toolchain.`,
 );
