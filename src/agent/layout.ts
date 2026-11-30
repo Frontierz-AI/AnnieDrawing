@@ -40,6 +40,8 @@ export interface PendingLayout {
   sized: ReadonlySet<string>;
   /** Adds sent with `heads`. */
   headed: ReadonlySet<string>;
+  /** Existing items whose size the batch changed, with their size before it. */
+  resized: Map<string, { w: number; h: number }>;
 }
 
 /**
@@ -50,10 +52,11 @@ export interface PendingLayout {
  */
 export function layoutPages(
   pages: Page[],
-  { pending, attached, hints, batch, sized, headed }: PendingLayout,
+  { pending, attached, hints, batch, sized, headed, resized }: PendingLayout,
   options: {
     placed: (id: string) => boolean;
     shift: (item: Item, shift: PlaceShift) => void;
+    resize: (item: Item, size: { w?: number; h?: number }) => void;
     gap: number;
     viewport?: { w: number; h: number };
     hint?: AgentLayout;
@@ -62,6 +65,8 @@ export function layoutPages(
 ): Set<string> {
   const changed = new Set<string>();
   const org = typeof options.hint === 'object' && options.hint.shape === 'org';
+  // Without a hint, trees that already have trunks are still organization charts.
+  const implicit = !org && (options.hint === undefined || options.hint === 'auto');
   const view = options.viewport;
   const viewport =
     view && view.w > 0 && view.h > 0 && Number.isFinite(view.w + view.h)
@@ -110,8 +115,11 @@ export function layoutPages(
       }
     }
     const nodes = [...pending].filter((id) => byId.has(id));
-    // An organization chart also lays out trees whose reporting lines alone are new.
-    if (!nodes.length && !org) continue;
+    const charts =
+      org || (implicit && items.some((item) => item.kind === 'connector' && item.trunk));
+    // An organization chart also lays out trees whose reporting lines alone are new, or whose
+    // boxes changed size.
+    if (!nodes.length && !charts) continue;
     const start = new Map(
       [...nodes, ...attached.keys()]
         .filter((id) => byId.has(id))
@@ -121,13 +129,16 @@ export function layoutPages(
     const movable = (item: Item) => !locked.has(item.id) && options.placed(item.id),
       shift = (shift: PlaceShift) => options.shift(byId.get(shift.id)!, shift);
     let rest = nodes;
-    if (org) {
+    if (charts) {
       const chart = layoutOrg({
         items,
         fresh: nodes,
         batch,
         sized,
         headed,
+        resized,
+        implicit: !org,
+        resize: (id, size) => options.resize(byId.get(id)!, size),
         isNode: (item) => isLayoutNode(item) && !attached.has(item.id),
         movable,
         shift,

@@ -12,7 +12,14 @@ import {
 import { labelSize, placeLabel } from './label';
 import { distance, rotatePoint } from './vec';
 import { isOverlay } from '../core/mark';
-import { trunkRoutes, wantsTrunk, type TrunkEnd } from './trunk';
+import {
+  secondRoutes,
+  trunkNodes,
+  trunkRoutes,
+  wantsSecond,
+  wantsTrunk,
+  type TrunkEnd,
+} from './trunk';
 
 const CLEAR = 16;
 /** Parallel lanes of different connectors stay at least this far apart. */
@@ -870,13 +877,14 @@ const laneFields = (item: Item): unknown[] => [
   item.waypoints,
   item.text,
   item.trunk,
+  item.style,
 ];
 
 /** Every route and label call checks the whole lookup, so the check reads fields directly. */
 function samePass(pass: LanePass, items: Item[], outline?: OutlineResolver): boolean {
   if (pass.outline !== outline || pass.items.length !== items.length) return false;
   const s = pass.signature;
-  for (let i = 0, f = 0; i < items.length; i++, f += 15) {
+  for (let i = 0, f = 0; i < items.length; i++, f += 16) {
     const item = items[i];
     if (
       s[f] !== item ||
@@ -893,7 +901,8 @@ function samePass(pass: LanePass, items: Item[], outline?: OutlineResolver): boo
       s[f + 11] !== item.to ||
       s[f + 12] !== item.waypoints ||
       s[f + 13] !== item.text ||
-      s[f + 14] !== item.trunk
+      s[f + 14] !== item.trunk ||
+      s[f + 15] !== item.style
     )
       return false;
   }
@@ -970,8 +979,26 @@ export function routeConnector(
   }
   // Reserve lanes in document order: every connector before this one routes first.
   const { pass, index } = locate(item, lookup, outline);
-  if (pass.items[index] === item && pass.routes.has(index)) return pass.routes.get(index)!;
+  const stored = pass.items[index];
+  // A copy of the stored connector (an export of `board.get` results) takes the page's route.
+  if (stored && (stored === item || sameRoute(stored, item)) && pass.routes.has(index))
+    return pass.routes.get(index)!;
   return connectorGeometry(item, pass.map, outline, pass.area, pass.ends.get(index));
+}
+
+/** Whether `copy` routes exactly as `stored`: same ends, route, and trunk, no waypoints. */
+function sameRoute(stored: Item, copy: Item): boolean {
+  return (
+    stored.id === copy.id &&
+    stored.kind === copy.kind &&
+    stored.route === copy.route &&
+    !!stored.trunk === !!copy.trunk &&
+    !!stored.hidden === !!copy.hidden &&
+    !stored.waypoints?.length &&
+    !copy.waypoints?.length &&
+    JSON.stringify(stored.from) === JSON.stringify(copy.from) &&
+    JSON.stringify(stored.to) === JSON.stringify(copy.to)
+  );
 }
 
 /** Trunk routes of the connectors in `items` that ask for one and whose ends allow it. */
@@ -982,17 +1009,32 @@ function pageTrunks(
   outline?: OutlineResolver,
 ): Map<number, Point[]> {
   const ends: TrunkEnd[] = [];
+  const seconds: TrunkEnd[] = [];
   items.forEach((item, index) => {
-    if (!wantsTrunk(item)) return;
+    const trunk = wantsTrunk(item);
+    if (!trunk && !wantsSecond(item)) return;
     const from = (item.from as { item: string }).item,
       to = (item.to as { item: string }).item;
     const parent = endpointItem(from, lookup, outline),
       child = endpointItem(to, lookup, outline);
     if (!parent || !child || parent.rotation || child.rotation) return;
-    ends.push({ index, from, to, parent, child });
+    (trunk ? ends : seconds).push({ index, from, to, parent, child });
   });
   if (!ends.length) return new Map();
-  return trunkRoutes(ends, (points, from, to) => nodeCost(points, area, from, to)[0] > 0);
+  const blocked = (points: Point[], from: string, to: string) =>
+    nodeCost(points, area, from, to)[0] > 0;
+  const routes = trunkRoutes(ends, blocked);
+  if (seconds.length && routes.size)
+    for (const [index, points] of secondRoutes(
+      seconds,
+      trunkNodes(ends, routes),
+      (points, from, to) => {
+        const [hits, crowd] = nodeCost(points, area, from, to);
+        return hits ? Infinity : crowd;
+      },
+    ))
+      routes.set(index, points);
+  return routes;
 }
 
 /**

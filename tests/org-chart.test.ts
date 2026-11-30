@@ -65,6 +65,88 @@ function trunks(doc: DocModel): string[] {
   return checked;
 }
 
+const segments = (points: Point[]) => points.slice(1).map((p, i) => [points[i], p] as const);
+const overlap = ([a, b]: readonly [Point, Point], [c, d]: readonly [Point, Point]) =>
+  (a.y === b.y && c.y === d.y && a.y === c.y
+    ? Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) -
+      Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x))
+    : a.x === b.x && c.x === d.x && a.x === c.x
+      ? Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) -
+        Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y))
+      : 0) > 0.5;
+
+/**
+ * The second-line checks of the 0.9.1 request: at most three bends, no segment on a trunk or on
+ * another second line, nothing above the root row or left of the leftmost box.
+ */
+function secondLines(doc: DocModel, root: string) {
+  const items = itemsOf(doc),
+    byId = new Map(items.map((item) => [item.id, item]));
+  const routes = items
+    .filter((item) => item.kind === 'connector')
+    .map((item) => ({ item, points: routeConnector(item, items).points }));
+  const top = byId.get(root)!.y,
+    left = Math.min(...items.filter((item) => item.kind === 'rect').map((item) => item.x));
+  const dashed = routes.filter((r) => r.item.style?.dash);
+  for (const dash of dashed) {
+    const id = dash.item.id;
+    expect(dash.points.length - 2, `${id} bends`).toBeLessThanOrEqual(3);
+    for (const point of dash.points) {
+      expect(point.y, `${id} above the root row`).toBeGreaterThanOrEqual(top);
+      expect(point.x, `${id} left of the chart`).toBeGreaterThanOrEqual(left);
+    }
+    for (const other of routes.filter((r) => r.item.trunk || (r.item.style?.dash && r !== dash)))
+      for (const one of segments(dash.points))
+        for (const segment of segments(other.points))
+          expect(overlap(one, segment), `${id} on ${other.item.id}`).toBe(false);
+  }
+  return dashed.length;
+}
+
+const node9 = [
+  node('gm', 'General manager'),
+  node('ops', 'Operations'),
+  node('sales', 'Sales'),
+  node('fin', 'Finance'),
+  node('cs', 'Customer service'),
+  node('it', 'IT'),
+  node('wh', 'Warehouse'),
+  node('tr', 'Transport'),
+  node('pl', 'Planning'),
+  ...(
+    [
+      ['a1', 'gm', 'ops'],
+      ['a2', 'gm', 'sales'],
+      ['a3', 'gm', 'fin'],
+      ['a4', 'gm', 'cs'],
+      ['a5', 'gm', 'it'],
+      ['b1', 'ops', 'wh'],
+      ['b2', 'ops', 'tr'],
+      ['b3', 'ops', 'pl'],
+    ] as const
+  ).map(([id, from, to]): Op => ({ op: 'add', item: { id, kind: 'arrow', from, to } })),
+  {
+    op: 'add',
+    item: {
+      id: 'd1',
+      kind: 'arrow',
+      from: 'cs',
+      to: 'sales',
+      style: { dash: 'dashed' },
+      text: { value: 'Client escalations' },
+    },
+  } as Op,
+];
+const label = (id: string, value: string): Op => ({ op: 'set', id, patch: { text: { value } } });
+const leads = [
+  label('gm', 'General manager — Morgan'),
+  label('ops', 'Operations — Pieter, about 140 people'),
+  label('sales', 'Sales — Lotte, 12 people'),
+  label('fin', 'Finance — Ahmed, 8 people'),
+  label('cs', 'Customer service — Sanne, 20 people'),
+  label('it', 'IT — Bram, 6 people'),
+];
+
 function clean(doc: DocModel) {
   const result = measure(doc);
   expect(result.through).toEqual([]);
@@ -130,20 +212,7 @@ describe('organization chart layout', () => {
     const routes = items
       .filter((item) => item.kind === 'connector')
       .map((item) => ({ item, points: routeConnector(item, items).points }));
-    const segments = (points: Point[]) => points.slice(1).map((p, i) => [points[i], p] as const);
-    const overlap = ([a, b]: readonly [Point, Point], [c, d]: readonly [Point, Point]) =>
-      (a.y === b.y && c.y === d.y && a.y === c.y
-        ? Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) -
-          Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x))
-        : a.x === b.x && c.x === d.x && a.x === c.x
-          ? Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) -
-            Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y))
-          : 0) > 0.5;
-    for (const dash of routes.filter((r) => r.item.style?.dash))
-      for (const trunk of routes.filter((r) => r.item.trunk))
-        for (const one of segments(dash.points))
-          for (const other of segments(trunk.points))
-            expect(overlap(one, other), `${dash.item.id} on ${trunk.item.id}`).toBe(false);
+    expect(secondLines(doc, 'gm')).toBe(2);
     for (const route of routes.filter((r) => !r.item.style?.dash))
       for (const point of route.points) expect(point.y).toBeGreaterThanOrEqual(gm.y + gm.h);
   });
@@ -293,5 +362,151 @@ describe('organization chart layout', () => {
           items,
         ).points[0],
       ).toEqual(ceoBottom);
+  });
+});
+
+describe('organization chart corrections', () => {
+  for (const viewport of [VIEWPORT, CALL])
+    for (const hint of [true, false])
+      it(`longer labels lay the chart out again at ${viewport.w}x${viewport.h}, ${hint ? 'with' : 'without'} the hint`, () => {
+        const doc = createDoc(undefined, FOUNDERZ);
+        doc.apply(node9, { ...ORG, viewport });
+        const first = JSON.stringify(itemsOf(doc));
+        const result = doc.apply(leads, hint ? { ...ORG, viewport } : { ...FELLOW, viewport });
+        expect(result.errors).toEqual([]);
+        expect(result.moved?.length).toBeGreaterThan(0);
+        expect(result.moved).not.toContain('gm');
+        expect(trunks(doc)).toContain('gm');
+        clean(doc);
+        const row = ['ops', 'sales', 'fin', 'cs', 'it'].map((id) => doc.get(id)!);
+        expect(new Set(row.map((item) => item.y)).size).toBe(1);
+        expect(new Set(row.map((item) => item.h)).size).toBe(1);
+        expect(row.map((item) => item.x)).toEqual(row.map((item) => item.x).sort((a, b) => a - b));
+        // A label that keeps its box size moves nothing.
+        const same = doc.apply([label('fin', 'Finance — Ahmed, 9 people')], FELLOW);
+        expect(same.moved ?? []).toEqual([]);
+        doc.undo();
+        doc.undo();
+        expect(JSON.stringify(itemsOf(doc))).toBe(first);
+      });
+
+  for (const viewport of [VIEWPORT, CALL])
+    it(`second lines run between the rows after a correction at ${viewport.w}x${viewport.h}`, () => {
+      const doc = createDoc(undefined, FOUNDERZ);
+      doc.apply(o3, { ...ORG, viewport });
+      doc.apply(o7, { ...ORG, viewport });
+      clean(doc);
+      expect(secondLines(doc, 'gm')).toBe(2);
+    });
+
+  it('exports copies of the stored connectors with their trunks', () => {
+    const { doc } = chart(o3, o7);
+    const json = doc.toJSON(),
+      items = json.pages[0].items;
+    // As `board.export` does: the items to draw are copies, not the stored objects.
+    const svg = exportSVG(json, structuredClone(items));
+    for (const link of items.filter((item) => item.kind === 'connector')) {
+      const d = routeConnector(link, items)
+        .points.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`)
+        .join(' ');
+      expect(svg, link.id).toContain(d);
+    }
+  });
+
+  it('boxes with only second lines follow the root when the chart is laid out again', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o3, ORG);
+    const gm = doc.get('gm')!;
+    doc.apply([{ op: 'set', id: 'gm', patch: { x: gm.x + 400 } }], { origin: 'user' });
+    const result = doc.apply(o7, ORG);
+    expect(result.moved).toEqual(expect.arrayContaining(['cfo', 'ghr']));
+    const root = doc.get('gm')!;
+    expect(root.x).toBe(gm.x + 400);
+    for (const id of ['cfo', 'ghr']) {
+      const box = doc.get(id)!;
+      expect(box.y, id).toBe(root.y);
+      expect(box.x + box.w, id).toBeLessThan(root.x);
+    }
+    clean(doc);
+    expect(secondLines(doc, 'gm')).toBe(2);
+  });
+
+  it('a box a person moved keeps its place, with its second line', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o3, ORG);
+    const cfo = doc.get('cfo')!;
+    doc.apply([{ op: 'set', id: 'cfo', patch: { y: cfo.y - 200 } }], { origin: 'user' });
+    const result = doc.apply(o7, ORG);
+    expect(result.moved).not.toContain('cfo');
+    expect(doc.get('cfo')!.y).toBe(cfo.y - 200);
+  });
+
+  it('a report added without the hint joins the chart', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o3, ORG);
+    const result = doc.apply(o7, FELLOW);
+    expect(result.errors).toEqual([]);
+    const link = doc.get('a7')!;
+    expect(link.trunk).toBe(true);
+    expect(link.heads).toEqual({ end: 'none' });
+    expect(doc.get('it')!.y).toBe(doc.get('fin')!.y);
+    expect(trunks(doc)).toContain('gm');
+    clean(doc);
+  });
+
+  it('a batch without the hint leaves charts without trunks and other diagrams alone', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(node9, FELLOW);
+    const result = doc.apply(leads, FELLOW);
+    expect(result.moved ?? []).toEqual([]);
+    expect(itemsOf(doc).some((item) => item.trunk)).toBe(false);
+  });
+
+  it('lines drawn from reports to their manager are read upward without the hint', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o3, ORG);
+    const result = doc.apply(
+      [
+        node('it', 'IT'),
+        node('qa', 'Quality'),
+        { op: 'add', item: { id: 'u1', kind: 'arrow', from: 'it', to: 'gm' } },
+        { op: 'add', item: { id: 'u2', kind: 'arrow', from: 'qa', to: 'gm' } },
+      ],
+      FELLOW,
+    );
+    expect(result.errors).toEqual([]);
+    for (const id of ['u1', 'u2']) {
+      const link = doc.get(id)!;
+      expect((link.from as { item: string }).item, id).toBe('gm');
+      expect(link.trunk, id).toBe(true);
+    }
+    expect(doc.get('it')!.y).toBe(doc.get('fin')!.y);
+    expect(trunks(doc)).toContain('gm');
+    clean(doc);
+  });
+
+  it('a second line reaches a stacked report between the rows', () => {
+    const doc = createDoc(undefined, FOUNDERZ);
+    doc.apply(o2, { ...ORG, viewport: CALL });
+    doc.apply(
+      [
+        node('gl', 'Group legal'),
+        {
+          op: 'add',
+          item: { id: 'd9', kind: 'arrow', from: 'gl', to: 'legal', style: { dash: 'dashed' } },
+        },
+      ],
+      { ...ORG, viewport: CALL },
+    );
+    clean(doc);
+    expect(secondLines(doc, 'gm')).toBe(1);
+    // Down from the box, along a gap between rows, into the top of the stacked report.
+    const legal = doc.get('legal')!,
+      gl = doc.get('gl')!,
+      gm = doc.get('gm')!,
+      points = routeConnector(doc.get('d9')!, itemsOf(doc)).points;
+    expect(points[0].y).toBe(gl.y + gl.h);
+    expect(points.at(-1)!.y).toBe(legal.y);
+    for (const y of horizontals(points)) expect(y).toBeGreaterThan(gm.y + gm.h);
   });
 });

@@ -11,6 +11,8 @@ import type { PlaceShift } from './place';
 // two subtrees interleaved. When the chart would read below the zoom budget, managers whose
 // reports have no reports of their own stack them in one column. Reporting lines the batch creates
 // are stored with `trunk: true`, and the router draws them as one trunk per manager (geo/trunk.ts).
+// A tree that already has trunks is an organization chart without the hint: an `agent:` batch that
+// resizes one of its boxes, or adds a report to it, lays it out again.
 
 /** Widest label line of a chart box before it wraps. */
 const LABEL_WIDTH = 220;
@@ -28,8 +30,12 @@ export interface OrgLayout {
   fresh: string[];
   /** Ids the batch's adds create. */
   batch: ReadonlySet<string>;
-  /** Fresh nodes sent with `w` or `h`: their size stays. */
+  /** Nodes whose `w` or `h` the batch sent: their size stays. */
   sized: ReadonlySet<string>;
+  /** Existing nodes the batch resized, with their size before it. */
+  resized: ReadonlyMap<string, { w: number; h: number }>;
+  /** No `org` hint: only trees that already have trunks are charts. */
+  implicit: boolean;
   /** Connectors sent with `heads`: their heads stay. */
   headed: ReadonlySet<string>;
   /** Whether an item is a layout node, and not one that follows another node. */
@@ -37,6 +43,8 @@ export interface OrgLayout {
   /** Whether an existing node may move: an agent placed it and nobody moved it since. */
   movable: (item: Item) => boolean;
   shift: (shift: PlaceShift) => void;
+  /** Change the size of an existing node. */
+  resize: (id: string, size: { w?: number; h?: number }) => void;
   gap: number;
   /** Zoom at which the camera's fit shows a box. */
   zoom: (box: Box) => number;
@@ -97,20 +105,27 @@ export function layoutOrg(input: OrgLayout): OrgResult {
   );
 
   // Reporting lines drawn from each report to its manager: every node reports to at most one
-  // other and someone has two or more reports. They are stored from manager to report.
+  // other and someone has two or more reports. They are stored from manager to report. Without
+  // the hint, only lines that touch a tree with trunks are read this way.
   const sent = links.filter((link) => batch.has(link.id) && solid(link));
+  const trunked = new Set(
+    links.flatMap((link) => (link.trunk ? [endId(link.from)!, endId(link.to)!] : [])),
+  );
+  const drawn = input.implicit
+    ? sent.filter((link) => trunked.has(endId(link.from)!) || trunked.has(endId(link.to)!))
+    : sent;
   const outs = new Map<string, number>(),
     ins = new Map<string, number>();
-  for (const link of sent) {
+  for (const link of drawn) {
     outs.set(endId(link.from)!, (outs.get(endId(link.from)!) ?? 0) + 1);
     ins.set(endId(link.to)!, (ins.get(endId(link.to)!) ?? 0) + 1);
   }
   if (
-    sent.length > 1 &&
+    drawn.length > 1 &&
     [...outs.values()].every((n) => n === 1) &&
     [...ins.values()].some((n) => n > 1)
   )
-    for (const link of sent) {
+    for (const link of drawn) {
       [link.from, link.to] = [link.to, link.from];
       if (link.heads) link.heads = { start: link.heads.end, end: link.heads.start };
       changed.add(link.id);
@@ -134,8 +149,56 @@ export function layoutOrg(input: OrgLayout): OrgResult {
     if (manager.get(to) === link)
       reports.set(endId(link.from)!, [...(reports.get(endId(link.from)!) ?? []), to]);
   }
+  const inTree = (id: string) => manager.has(id) || reports.has(id);
+  const rootOf = (id: string) => {
+    let at = id;
+    while (manager.has(at)) at = endId(manager.get(at)!.from)!;
+    return at;
+  };
+
+  const hasTrunk = (root: string) => {
+    let found = false;
+    walk(root, (id) => (found ||= !!manager.get(id)?.trunk));
+    return found;
+  };
+  const charts = (root: string) => !input.implicit || hasTrunk(root);
+
+  // Trees to lay out: those holding a fresh node or a reporting line of this batch, and trees
+  // with trunks whose boxes the batch resized.
+  const touched = new Set<string>();
+  for (const id of fresh) if (inTree(id) && charts(rootOf(id))) touched.add(rootOf(id));
+  for (const link of sent)
+    if (manager.get(endId(link.to)!) === link && charts(rootOf(endId(link.from)!)))
+      touched.add(rootOf(endId(link.from)!));
+  const inChart = (id?: string) => !!id && inTree(id) && touched.has(rootOf(id));
+  // A fresh node with only second lines sits beside the root of the tree it points at.
+  const outside = new Map<string, [root: string, target: Item]>();
+  for (const id of fresh) {
+    if (inTree(id)) continue;
+    for (const link of links) {
+      const other =
+        endId(link.from) === id
+          ? endId(link.to)
+          : endId(link.to) === id
+            ? endId(link.from)
+            : undefined;
+      if (other && inTree(other) && charts(rootOf(other))) {
+        outside.set(id, [rootOf(other), byId.get(other)!]);
+        break;
+      }
+    }
+  }
   for (const link of links) {
     if (!batch.has(link.id)) continue;
+    // Without the hint, only lines of the charts this batch lays out change.
+    if (
+      input.implicit &&
+      !inChart(endId(link.from)) &&
+      !inChart(endId(link.to)) &&
+      !outside.has(endId(link.from)!) &&
+      !outside.has(endId(link.to)!)
+    )
+      continue;
     if (
       manager.get(endId(link.to)!) === link &&
       link.route === 'elbow' &&
@@ -154,51 +217,41 @@ export function layoutOrg(input: OrgLayout): OrgResult {
       changed.add(link.id);
     }
   }
-  const inTree = (id: string) => manager.has(id) || reports.has(id);
-  const rootOf = (id: string) => {
-    let at = id;
-    while (manager.has(at)) at = endId(manager.get(at)!.from)!;
-    return at;
-  };
-
-  // Trees to lay out: those holding a fresh node or a reporting line of this batch.
-  const touched = new Set<string>();
-  for (const id of fresh) if (inTree(id)) touched.add(rootOf(id));
-  for (const link of sent)
-    if (manager.get(endId(link.to)!) === link) touched.add(rootOf(endId(link.from)!));
-  // A fresh node with only second lines sits beside the root of the tree it points at.
-  const outside = new Map<string, [root: string, target: Item]>();
-  for (const id of fresh) {
-    if (inTree(id)) continue;
-    for (const link of links) {
-      const other =
-        endId(link.from) === id
-          ? endId(link.to)
-          : endId(link.to) === id
-            ? endId(link.from)
-            : undefined;
-      if (other && inTree(other)) {
-        outside.set(id, [rootOf(other), byId.get(other)!]);
-        break;
-      }
-    }
-  }
   const linked = new Set(links.flatMap((link) => [endId(link.from), endId(link.to)]));
   const first = byId.get(input.fresh[0]);
   const caption =
     first?.kind === 'text' && !linked.has(first.id) && fresh.has(first.id) ? first.id : undefined;
 
-  // Fresh boxes fit their labels at a chart width; explicit sizes stay.
+  // Nodes that stay: locked, moved by a person, or placed by this batch's own coordinates.
+  const stays = (id: string) => !fresh.has(id) && (batch.has(id) || !input.movable(byId.get(id)!));
+  // Fresh boxes, and boxes the batch resized, fit their labels at a chart width; explicit sizes
+  // stay. A chart whose resized boxes end at their old size is left as it is.
+  const fits = (id: string) =>
+    !input.sized.has(id) && (fresh.has(id) || (input.resized.has(id) && !stays(id)));
+  const fit = (id: string) => {
+    const item = byId.get(id)!;
+    if (!fits(id) || !item.text?.value.trim()) return;
+    if (item.kind !== 'rect' && item.kind !== 'note') return;
+    const size = compactLabeledBoxSize(item.kind, item.text, LABEL_WIDTH);
+    const w = Math.max(MIN_W, Math.ceil(size.w)),
+      h = Math.max(MIN_H, Math.ceil(size.h));
+    if (fresh.has(id)) [item.w, item.h] = [w, h];
+    else if (w !== item.w || h !== item.h) input.resize(id, { w, h });
+  };
+  const resizedRoots = new Set<string>();
+  for (const id of input.resized.keys())
+    if (byId.has(id) && inTree(id) && hasTrunk(rootOf(id))) resizedRoots.add(rootOf(id));
+  for (const id of input.resized.keys()) if (resizedRoots.has(rootOf(id))) fit(id);
+  // A box that keeps its width and still fits its row keeps its size: the chart stays as it is.
+  for (const [id, size] of input.resized) {
+    if (!resizedRoots.has(rootOf(id))) continue;
+    const item = byId.get(id)!;
+    if (item.w !== size.w || item.h > size.h) touched.add(rootOf(id));
+    else if (item.h !== size.h) input.resize(id, { h: size.h });
+  }
   const charted = new Set<string>();
   for (const root of touched) walk(root, (id) => charted.add(id));
-  for (const id of [...charted, ...outside.keys()]) {
-    const item = byId.get(id)!;
-    if (!fresh.has(id) || input.sized.has(id) || !item.text?.value.trim()) continue;
-    if (item.kind !== 'rect' && item.kind !== 'note') continue;
-    const fit = compactLabeledBoxSize(item.kind, item.text, LABEL_WIDTH);
-    item.w = Math.max(MIN_W, Math.ceil(fit.w));
-    item.h = Math.max(MIN_H, Math.ceil(fit.h));
-  }
+  for (const id of [...charted, ...outside.keys()]) if (fresh.has(id)) fit(id);
 
   function walk(id: string, visit: (id: string, depth: number) => void, depth = 0) {
     visit(id, depth);
@@ -219,7 +272,7 @@ export function layoutOrg(input: OrgLayout): OrgResult {
     const rowH = [...even];
     const height = (id: string) => {
       const parent = endId(manager.get(id)?.from);
-      return fresh.has(id) && !input.sized.has(id) && !(parent && stacked.has(parent))
+      return !input.sized.has(id) && !stays(id) && !(parent && stacked.has(parent))
         ? even[depth.get(id)!]
         : byId.get(id)!.h;
     };
@@ -351,6 +404,25 @@ export function layoutOrg(input: OrgLayout): OrgResult {
     if (fresh.has(id)) item.h = Math.round(box.h);
     done.add(id);
   };
+  /** Existing boxes with only second lines, all into the tree of `root`, that may move. */
+  const besideOf = (root: string) => {
+    const members = new Set<string>();
+    walk(root, (id) => members.add(id));
+    const list: [string, Item][] = [];
+    for (const item of items) {
+      if (!input.isNode(item) || fresh.has(item.id) || inTree(item.id) || stays(item.id)) continue;
+      const others = links.flatMap((link) =>
+        endId(link.from) === item.id
+          ? [endId(link.to)!]
+          : endId(link.to) === item.id
+            ? [endId(link.from)!]
+            : [],
+      );
+      if (others.length && others.every((other) => members.has(other)))
+        list.push([item.id, byId.get(others[0])!]);
+    }
+    return list;
+  };
   const outsideOf = (root: string) =>
     [...outside]
       .filter(([, [r]]) => r === root)
@@ -366,9 +438,6 @@ export function layoutOrg(input: OrgLayout): OrgResult {
   for (const root of roots) {
     if (newRoots.includes(root)) continue;
     const boxes = best([root]);
-    // Nodes that stay: locked, moved by a person, or placed by this batch's own coordinates.
-    const stays = (id: string) =>
-      !fresh.has(id) && (batch.has(id) || !input.movable(byId.get(id)!));
     // The chart keeps its highest existing node in place, unless keeping a node that stays in
     // place instead is what avoids covering it: the candidate that covers fewest nodes, then
     // moves the least, wins.
@@ -412,20 +481,38 @@ export function layoutOrg(input: OrgLayout): OrgResult {
           sx = Math.round(target.x - item.x),
           sy = Math.round(target.y - item.y);
         if (sx || sy) input.shift({ id, dx: sx, dy: sy });
+        // Rows share their height, so a box grows with the tallest box of its row.
+        if (Math.round(box.h) !== item.h) input.resize(id, { h: Math.round(box.h) });
       }
     }
   }
-  // Second lines of trees already on the page.
+  // Second lines of trees already on the page: fresh boxes, and with a tree laid out again, the
+  // boxes an agent placed beside it that only have second lines into it.
   const beside = new Set<string>();
-  for (const [, [root]] of outside) {
+  for (const root of [...roots, ...[...outside.values()].map(([r]) => r)]) {
     if (newRoots.includes(root) || beside.has(root)) continue;
     beside.add(root);
+    const list = outsideOf(root);
+    if (touched.has(root)) list.push(...besideOf(root));
+    if (!list.length) continue;
     const boxes = new Map<string, Box>();
+    const placing = new Set(list.map(([id]) => id));
     const blockers = items
-      .filter((item) => input.isNode(item) && (!fresh.has(item.id) || done.has(item.id)))
+      .filter(
+        (item) =>
+          input.isNode(item) && !placing.has(item.id) && (!fresh.has(item.id) || done.has(item.id)),
+      )
       .map((item) => itemBounds(item));
-    besides(itemBounds(byId.get(root)!), outsideOf(root), boxes, blockers);
-    for (const [id, box] of boxes) move(id, box);
+    besides(itemBounds(byId.get(root)!), list, boxes, blockers);
+    for (const [id, box] of boxes) {
+      if (fresh.has(id)) move(id, box);
+      else {
+        const item = byId.get(id)!,
+          sx = Math.round(box.x - item.x),
+          sy = Math.round(box.y - item.y);
+        if (sx || sy) input.shift({ id, dx: sx, dy: sy });
+      }
+    }
   }
   // A new chart, with its second lines and title, goes below or right of the page content.
   if (newRoots.length) {
