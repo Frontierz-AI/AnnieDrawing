@@ -147,9 +147,10 @@ export function layoutOrg(input: OrgLayout): OrgResult {
       link.trunk = true;
       changed.add(link.id);
     }
-    // An organization chart has no arrowheads unless the batch asked for them.
-    if (!input.headed.has(link.id) && link.heads?.end !== 'none') {
-      link.heads = { ...link.heads, end: 'none' };
+    // An organization chart has no arrowheads unless the batch asked for them. A line stored
+    // reversed carries the alias arrow at its start, so both ends are cleared.
+    if (!input.headed.has(link.id) && (link.heads?.end !== 'none' || link.heads.start)) {
+      link.heads = { end: 'none' };
       changed.add(link.id);
     }
   }

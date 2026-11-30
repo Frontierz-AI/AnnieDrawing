@@ -233,8 +233,11 @@ describe('organization chart layout', () => {
       byId = new Map(items.map((item) => [item.id, item]));
     for (const id of ['a', 'b', 'c', 'd'])
       expect(byId.get(id)!.y).toBeGreaterThan(byId.get('ceo')!.y);
-    for (const id of ['x1', 'x2', 'x3', 'x4'])
+    for (const id of ['x1', 'x2', 'x3', 'x4']) {
       expect((byId.get(id)!.from as { item: string }).item).toBe('ceo');
+      // Sent without heads, so neither end draws one after the reversal.
+      expect(byId.get(id)!.heads).toEqual({ end: 'none' });
+    }
     expect(trunks(doc)).toEqual(['ceo']);
   });
 
