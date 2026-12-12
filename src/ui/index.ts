@@ -1,6 +1,7 @@
+import { sameIds } from '../core/item';
 import type { Board } from '../board';
 import type { SaveEvent } from '../input/autosave';
-import type { Item, Point } from '../core/types';
+import type { Item, Point, Op } from '../core/types';
 import { button, icon } from './icons';
 import { GITHUB_REPO_URL, PACKAGE_VERSION } from './version';
 import { color as resolveColor, DEFAULT_FONT, fonts, fontSize, styleFor } from '../stage/paint';
@@ -474,7 +475,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
       () => {
         board.apply([{ op: 'page.remove', id }], { origin: 'user', label: 'Delete page' });
       },
-      board.read().pages.length === 1,
+      board.pages.length === 1,
     );
     menu.show();
   }
@@ -534,7 +535,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
         pageContext(id, name, { x: bounds.left, y: bounds.top });
       } else if (tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
         event.preventDefault();
-        const pages = board.read().pages;
+        const pages = board.pages;
         const index = pages.findIndex((page) => page.id === id);
         const next =
           event.key === 'Home'
@@ -609,8 +610,8 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
   }
   function renderPages() {
     if (!showPages) return;
-    const pages = board.read().pages;
-    const state = JSON.stringify([board.pageId, pages.map(({ id, name }) => [id, name])]);
+    const pages = board.pages;
+    const state = JSON.stringify([board.pageId, pages]);
     if (state === pageState) return;
     pageState = state;
     pageTabs.replaceChildren(...pages.map((page) => pageButton(page.id, page.name, true)));
@@ -624,7 +625,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
   function addPage() {
     closePopover();
     const id = pageId();
-    const pages = board.read().pages;
+    const pages = board.pages;
     let number = pages.length + 1;
     while (pages.some((page) => page.name === `Page ${number}`)) number++;
     const result = board.apply(
@@ -637,7 +638,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     const panel = popover(overflow, 'All pages');
     if (!panel) return;
     panel.classList.add('annie-pages-popover');
-    for (const page of board.read().pages) {
+    for (const page of board.pages) {
       const row = el('div', 'annie-page-row');
       row.append(pageButton(page.id, page.name));
       const actions = button(`Actions for ${page.name}`, 'more', () => {
@@ -769,7 +770,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     input.focus();
     input.select();
   }
-  let styleSelection = '';
+  let styleSelection: string[] = [];
   function renderStyle() {
     const locked = board.selection.some((id) => board.isLocked(id));
     if (board.tool !== 'select') {
@@ -801,8 +802,8 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     const focusField = focused?.closest('label')?.querySelector('.annie-field-label')?.textContent;
     if (stylePopup) closePopover();
     const items = board.selection.map((id) => board.get(id)!).filter(Boolean);
-    const selectedKey = items.map((item) => item.id).join(',');
-    if (styleSelection !== selectedKey) {
+    const selectedKey = items.map((item) => item.id);
+    if (!sameIds(styleSelection, selectedKey)) {
       closePopover();
     }
     styleSelection = selectedKey;
@@ -1199,7 +1200,7 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
       const section = el('section', 'annie-chrome-section');
       section.append(el('p', 'annie-chrome-label', 'Pages'));
       const list = el('div', 'annie-chrome-pages');
-      for (const page of board.read().pages) list.append(pageButton(page.id, page.name));
+      for (const page of board.pages) list.append(pageButton(page.id, page.name));
       const add = button('Add page', 'plus', addPage, 'annie-tool-option');
       add.innerHTML += '<span>Add page</span>';
       add.disabled = board.readonly;
@@ -1380,10 +1381,21 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     panel.append(github, separator, el('p', 'annie-menu-version', `v${PACKAGE_VERSION}`));
     showPopover(panel, brand);
   }
-  function refresh() {
+  function refresh(ops?: Op[]) {
     undo.disabled = !board.canUndo;
     redo.disabled = !board.canRedo;
-    renderPages();
+    if (!ops?.length || ops.some((op) => op.op.startsWith('page.'))) renderPages();
+    if (
+      ops?.length &&
+      ops.every(
+        (op) =>
+          op.op === 'set' &&
+          !Object.hasOwn(op.patch, 'locked') &&
+          !Object.hasOwn(op.patch, 'children') &&
+          !styleSelection.includes(op.id),
+      )
+    )
+      return;
     renderStyle();
   }
   const context = (event: Event) => {
@@ -1433,11 +1445,9 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
   board.host.addEventListener('ad-context', context);
   unsubs.push(
     board.on('save', showSave),
-    board.on('change', refresh),
-    board.on('select', () => {
-      renderStyle();
-    }),
-    board.on('page', refresh),
+    board.on('change', ({ ops }) => refresh(ops)),
+    board.on('select', renderStyle),
+    board.on('page', () => refresh()),
     board.on('view', (state) => {
       if (activePopover?.popover === 'manual') closePopover();
       percentage.textContent = `${Math.round(state.zoom * 100)}%`;

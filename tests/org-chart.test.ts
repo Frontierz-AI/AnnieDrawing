@@ -510,3 +510,38 @@ describe('organization chart corrections', () => {
     for (const y of horizontals(points)) expect(y).toBeGreaterThan(gm.y + gm.h);
   });
 });
+
+it('lays out generated reporting line ids like named ones and reflows on a line alone', () => {
+  const shape = (named: boolean) => {
+    const staff = ['A', 'B', 'C', 'D'];
+    const { doc } = chart([
+      ...staff.map((id) => ({ op: 'add' as const, item: { kind: 'rect', id, text: id } })),
+      ...['B', 'C'].map((to) => ({
+        op: 'add' as const,
+        item: { kind: 'arrow', from: 'A', to, ...(named ? { id: 'A' + to } : {}) },
+      })),
+    ]);
+    expect(trunks(doc)).toEqual(['A']);
+    const before = doc.toJSON();
+    const result = doc.apply(
+      [{ op: 'add', item: { kind: 'arrow', from: 'A', to: 'D', ...(named ? { id: 'AD' } : {}) } }],
+      FELLOW,
+    );
+    expect(doc.get(result.created[0])).toMatchObject({ trunk: true, heads: { end: 'none' } });
+    expect(trunks(doc)).toEqual(['A']);
+    const after = doc.toJSON();
+    expect(doc.undo()).toBe(true);
+    expect(doc.toJSON()).toEqual(before);
+    expect(doc.redo()).toBe(true);
+    expect(doc.toJSON()).toEqual(after);
+    expect(
+      doc.apply(
+        [{ op: 'set', id: 'C', patch: { text: 'Dirección de operaciones y atención al cliente' } }],
+        FELLOW,
+      ).ok,
+    ).toBe(true);
+    expect(trunks(doc)).toEqual(['A']);
+    return itemsOf(doc).map((item) => (item.kind === 'connector' ? { ...item, id: '' } : item));
+  };
+  expect(shape(false)).toEqual(shape(true));
+});

@@ -1,6 +1,6 @@
 # AnnieDrawing MCP example
 
-This separate local package exposes AnnieDrawing's six agent tools over the MCP stdio transport. It can edit a headless document or a live browser board. It is included in this repository as `anniedrawing-mcp` 0.1.0 (`private: true`). It does not assume a second repository exists.
+This separate local package exposes AnnieDrawing over the MCP stdio transport. Headless sessions advertise `board_describe`, `board_read`, `board_query` and `board_apply`. Live sessions also advertise `board_snapshot` and `board_view_fit`. It can edit a headless document or a live browser board. It is included in this repository as `anniedrawing-mcp` 0.1.0 (`private: true`). It does not assume a second repository exists.
 
 ## Install and run headless
 
@@ -50,7 +50,9 @@ Page edits use the current `page.*` operations and `page` destination property:
 }
 ```
 
-`board_snapshot` and `board_view_fit` return an error in headless mode because they require a browser. Other tools use the same model and schemas as the library. A `board_apply` with an `agent:` origin grows labeled boxes and titles to fit text, lays out coordinate-free nodes together from the batch arrows (for a 1280×760 viewport in headless mode), inserts, passes, or stacks beside a taken directional `place` slot, and stores `elbow` when a connector omits `route`. Its result lists `created`, `updated`, and `removed` ids. An unsuccessful `board_apply` result becomes a tool result with `isError: true`. A successful agent apply that reuses an item id still commits; the stored id is `id_1` (then `_2`), the result includes `ID_REMAPPED`, and `created` lists the stored ids.
+Pass `withContext: true` to any read tool for `{ result, context }`. Send the returned `context` as `expectedContext` with `board_apply`. Read again after `STALE_CONTEXT` or `STALE_REVISION`. This also protects against a browser switching pages or loading another document while the agent is working.
+
+`board_snapshot` and `board_view_fit` require a live browser. Other tools use the same model and schemas as the library. A `board_apply` with an `agent:` origin grows labeled boxes and titles to fit text, lays out coordinate-free nodes together from the batch arrows (for a 1280×760 viewport in headless mode), inserts, passes, or stacks beside a taken directional `place` slot, and stores `elbow` when a connector omits `route`. Its result lists `created`, `updated`, and `removed` ids. An unsuccessful `board_apply` result becomes a tool result with `isError: true`. A successful agent apply that reuses an item id still commits; the stored id is `id_1` (then `_2`), the result includes `ID_REMAPPED`, and `created` lists the stored ids.
 
 ## Connect a live board
 

@@ -1,3 +1,4 @@
+import { arrowLength, dotRadius } from '../geo/visual';
 import { getStroke } from 'perfect-freehand';
 import { CARD_CORNER } from '../core/defaults';
 import { textFontSize } from '../core/textFit';
@@ -205,9 +206,9 @@ export function headMarkup(
 ): string {
   if (!kind || kind === 'none') return '';
   if (kind === 'dot')
-    return `<circle cx="${round(point.x)}" cy="${round(point.y)}" r="${Math.max(3, width * 2)}" fill="${esc(stroke)}"/>`;
+    return `<circle cx="${round(point.x)}" cy="${round(point.y)}" r="${dotRadius(width)}" fill="${esc(stroke)}"/>`;
   const angle = Math.atan2(point.y - previous.y, point.x - previous.x);
-  const length = Math.max(10, width * 4.5);
+  const length = arrowLength(width);
   const spread = Math.PI / 6;
   const a = {
     x: point.x - Math.cos(angle - spread) * length,

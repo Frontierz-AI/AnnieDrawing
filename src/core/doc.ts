@@ -1,11 +1,8 @@
 import { batch, signal, type Signal, type ReadonlySignal } from '@preact/signals-core';
 import type {
   AnnieDoc,
-  ApplyIssue,
   ApplyResult,
-  Box,
   ChangeEvent,
-  ChangeSlice,
   DocModel,
   DocOptions,
   Item,
@@ -13,7 +10,6 @@ import type {
   NewItem,
   Op,
   Page,
-  Placement,
   Style,
 } from './types';
 import { kindsSince } from './catalog';
@@ -26,27 +22,29 @@ import {
   normalizeItem,
   storedEndpoint,
 } from './defaults';
-import type { ItemStamp } from '../agent/describe';
-import { allItems, detachMissingEndpoints, remapAgentCreateIds } from './item';
-import { DocumentSchema, LIMITS, OpSchema, schemaError } from './schema';
+import { indexDoc, localDraft, type DocumentIndex } from './documentIndex';
+import { equal, Session } from './session';
+import { addParent, PLACE_KEYS, allItems, detachMissingEndpoints } from './item';
+import { prepareBatch, type PrepareOp } from './batch';
+import { assertSafeJSON, DocumentSchema, ItemSchema, LIMITS, schemaError } from './schema';
 import { migrate } from './migrate';
 import { pageId } from './ids';
-import { flattenItems, itemBounds, overlaps } from '../geo/box';
+import { flattenItems } from '../geo/page';
+import { overlapWarnings } from '../agent/growth';
 import {
   flowPlacement,
   freeSpaceOrigin,
   isFlowNode,
   placeAgentItem,
   placeItem,
-  type BatchEdge,
-  type BatchLinks,
   type PlaceShift,
 } from '../agent/place';
 import { isLayoutNode, layoutPages, type PendingLayout } from '../agent/layout';
 import { queryDoc } from '../agent/query';
 import { describeDoc } from '../agent/describe';
 import { MEDIA_DATA_URL, normalizeHref, parseVideo } from './links';
-import { growAgentLabeledTree, LABEL_BOX_KINDS, textPlaceGap } from './textFit';
+import { batchLinks, labelStackAnchor, pageAdditions, takeItemPlace } from '../agent/additions';
+import { growAgentLabeledTree, textPlaceGap } from './textFit';
 import { followMedia, patchImage, sizeImage } from './image';
 import { fitNewTables, patchCells, refitTable } from './table';
 import { checkMark, checkNewMarks, dropMarks, isOverlay } from './mark';
@@ -73,6 +71,8 @@ interface Entry {
   inverse: Op[];
   before: Trace;
   after: Trace;
+  /** Placement ownership before this entry, restored together with the inverse ops. */
+  placements?: Map<string, boolean>;
   origin: string;
   label?: string;
 }
@@ -81,7 +81,7 @@ function cloneDoc(doc: AnnieDoc): AnnieDoc {
   const { media, ...rest } = doc;
   return { ...clone(rest), media: { ...media } };
 }
-function trace(doc: AnnieDoc, inverse: Op[]): Trace {
+function trace(doc: AnnieDoc, inverse: Op[], index: DocumentIndex): Trace {
   const result: Trace = { items: new Map(), pages: new Map(), media: new Map() };
   const items = new Set<string>();
   for (const op of inverse) {
@@ -97,14 +97,12 @@ function trace(doc: AnnieDoc, inverse: Op[]): Trace {
       }
     }
   }
-  if (!items.size) return result;
-  const walk = (list: Item[], page: string, parent?: string) => {
-    for (const item of list) {
-      if (items.has(item.id)) result.items.set(item.id, { item, parent, page });
-      if (item.children) walk(item.children, page, item.id);
-    }
-  };
-  for (const page of doc.pages) walk(page.items, page.id);
+  for (const id of items) {
+    const item = index.items.get(id);
+    if (!item) continue;
+    const { parent, page } = index.slots.get(id)!;
+    result.items.set(id, { item, parent, page });
+  }
   return result;
 }
 /** The state before a merged entry: the earlier trace wins wherever both named a value. */
@@ -116,7 +114,6 @@ function traceBefore(earlier: Trace, later: Trace): Trace {
     meta: earlier.meta ?? later.meta,
   };
 }
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 function escapeHtml(html: string, sanitize?: DocOptions['sanitizeHTML']): string {
   return sanitize
     ? sanitize(html)
@@ -211,33 +208,6 @@ function inversePatch(
         : clone(before[key]);
   }
   return result;
-}
-function assertSafeJSON(value: unknown, depth = 0, seen = new Set<unknown>()): void {
-  if (depth > LIMITS.maxJsonDepth)
-    throw new Error(`Document data exceeds maximum nesting depth ${LIMITS.maxJsonDepth}.`);
-  if (
-    value === undefined ||
-    value === null ||
-    typeof value === 'boolean' ||
-    typeof value === 'string'
-  )
-    return;
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('All numbers must be finite.');
-    return;
-  }
-  if (typeof value !== 'object') throw new Error('Document values must be plain JSON data.');
-  if (seen.has(value)) throw new Error('Circular document data is not supported.');
-  const proto = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null)
-    throw new Error('Document values must be plain JSON objects.');
-  seen.add(value);
-  for (const [key, child] of Object.entries(value)) {
-    if (['__proto__', 'prototype', 'constructor'].includes(key))
-      throw new Error(`Unsafe property ${key}.`);
-    assertSafeJSON(child, depth + 1, seen);
-  }
-  seen.delete(value);
 }
 /** Data-URL media already scanned; their checks do not depend on origin. */
 const checkedDataMedia = new WeakSet<Media>();
@@ -351,102 +321,6 @@ function sanitizeAgentItems(item: Item, sanitizeHTML?: DocOptions['sanitizeHTML'
   if (item.mount) delete item.mount;
   item.children?.forEach((child) => sanitizeAgentItems(child, sanitizeHTML));
 }
-const AGENT_NODE_KINDS = new Set(['rect', 'ellipse', 'diamond', 'note']);
-const AGENT_FILLS = ['teal', 'sky', 'violet', 'amber', 'rose', 'coral', 'moss'];
-
-const PLACE_RELATIONS = ['rightOf', 'leftOf', 'above', 'below', 'inside', 'near'] as const;
-
-/** One relation on `item.place` becomes `op.place` and is not stored. Valid `gap` and `align` stay. */
-function takeItemPlace(item: Item): Placement | undefined {
-  const raw = item.place;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-  const source = raw as Record<string, unknown>;
-  const relations = PLACE_RELATIONS.filter((key) => {
-    const value = source[key];
-    return typeof value === 'string' && value.length > 0;
-  });
-  if (relations.length !== 1) return;
-  delete item.place;
-  const key = relations[0];
-  const place: Placement = { [key]: source[key] as string };
-  const gap = source.gap;
-  if (typeof gap === 'number' && Number.isFinite(gap) && gap >= 0 && gap <= LIMITS.maxCoordinate)
-    place.gap = gap;
-  if (source.align === 'start' || source.align === 'middle' || source.align === 'end')
-    place.align = source.align;
-  return place;
-}
-
-function overlapArea(a: Box, b: Box): number {
-  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
-  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
-  return w > 0 && h > 0 ? w * h : 0;
-}
-
-function sameLabelSlot(a: Box, b: Box): boolean {
-  const smaller = Math.min(a.w * a.h, b.w * b.h);
-  const larger = Math.max(a.w * a.h, b.w * b.h);
-  // 2/5 is 40%. Multiply so the boundary stays exact for integer sizes.
-  if (!(smaller > 0) || smaller * 5 < larger * 2) return false;
-  return overlapArea(a, b) * 2 >= smaller;
-}
-
-function labeledBox(item: Item): Box | undefined {
-  const value = item.text?.value;
-  if (!LABEL_BOX_KINDS.has(item.kind) || typeof value !== 'string' || !value.trim()) return;
-  return { x: item.x, y: item.y, w: item.w, h: item.h };
-}
-
-/** Last labeled node on the page that shares this grown box. */
-function labelStackAnchor(item: Item, existing: Item[]): string | undefined {
-  const box = labeledBox(item);
-  if (!box) return;
-  let anchor: string | undefined;
-  for (const other of existing) {
-    if (other.id === item.id) continue;
-    const otherBox = labeledBox(other);
-    if (otherBox && sameLabelSlot(box, otherBox)) anchor = other.id;
-  }
-  return anchor;
-}
-
-/** Persist omitted agent fills and elbow routes so export, undo, and later edits keep them. */
-function agentDefaults(item: Item, nextColor: () => string): void {
-  if (AGENT_NODE_KINDS.has(item.kind)) {
-    // Advance for every node so later omitted fills stay stable around explicit colors.
-    const fill = nextColor();
-    if (item.style?.fill === undefined) item.style = { fill, fillMode: 'tint', ...item.style };
-  }
-  if (item.kind === 'connector' && item.route === undefined) item.route = 'elbow';
-  item.children?.forEach((child) => agentDefaults(child, nextColor));
-}
-/** Same-batch connector directions, in arrow order, so placement can tell an inserted step from a sibling. */
-function batchLinks(ops: Op[]): { links: BatchLinks; edges: BatchEdge[] } {
-  const links = new Map<string, Set<string>>();
-  const edges: BatchEdge[] = [];
-  const visit = (item: NewItem | Item | undefined) => {
-    if (!item || typeof item !== 'object') return;
-    // Arrows usually arrive without ids; the edge only needs its endpoints.
-    if ((item.kind === 'connector' || item.kind === 'arrow') && item.from && item.to) {
-      const from =
-          typeof item.from === 'string'
-            ? item.from
-            : 'item' in item.from
-              ? item.from.item
-              : undefined,
-        to = typeof item.to === 'string' ? item.to : 'item' in item.to ? item.to.item : undefined;
-      if (from && to) {
-        if (!links.has(from)) links.set(from, new Set());
-        links.get(from)!.add(to);
-        edges.push([from, to]);
-      }
-    }
-    item.children?.forEach(visit);
-  };
-  for (const op of ops) if (op && typeof op === 'object' && op.op === 'add') visit(op.item);
-  return { links, edges };
-}
-
 /** Move an existing item (and its children) to make room; connectors move stored points only. */
 function shiftItem(item: Item, shift: PlaceShift, moved: Op[], inverse: Op[]): void {
   const { dx, dy } = shift;
@@ -485,9 +359,17 @@ function perform(
   raw: Op,
   origin: string,
   options: DocOptions = {},
-  links?: BatchLinks,
-  edges?: readonly BatchEdge[],
-  layout?: PendingLayout,
+  {
+    graph,
+    layout,
+    pages,
+    position,
+  }: {
+    graph?: ReturnType<typeof batchLinks>;
+    layout?: PendingLayout;
+    pages?: Map<Page, ReturnType<typeof pageAdditions>>;
+    position?: (id: string) => Location;
+  } = {},
 ): {
   op: Op;
   /** Follow-up `set` operations for items moved to make room. */
@@ -521,7 +403,7 @@ function perform(
         if (lifted) op.place = lifted;
       }
     }
-    const parentId = op.parent ?? op.place?.inside,
+    const parentId = addParent(op),
       parent = parentId ? requireItem(doc, parentId) : undefined;
     if (parent && parent.item.kind !== 'group')
       throw new Error(`Parent ${parentId} must be a group.`);
@@ -529,18 +411,16 @@ function perform(
     if (!page) throw new Error(`Page ${op.page ?? '(first)'} does not exist.`);
     if (parent && op.page && op.page !== parent.page.id)
       throw new Error('Parent and page must refer to the same page.');
-    checkNewMarks([item], flattenItems(page.items));
+    const additions = pages?.get(page) ?? pageAdditions(page, layout?.pending);
+    const { all, obstacles } = additions;
+    if (item.children?.length || isOverlay(item)) checkNewMarks([item], all());
     if (isOverlay(item)) delete op.place;
-    // Nodes waiting for the batch layout neither block nor anchor per-node placement.
-    const solid = (list: Item[]) =>
-      layout ? list.filter((entry) => !layout.pending.has(entry.id)) : list;
     if (origin.startsWith('agent:')) {
-      const pageItems = solid(flattenItems(page.items));
       // normalizeItem stores omitted coordinates as 0; only a node sent without both is placed for the agent.
       const unpositioned =
         !parent && op.item.x === undefined && op.item.y === undefined && isFlowNode(item);
       // A `place` beside another new layout node, or beside an add later in the batch, is a hint.
-      const keys = PLACE_RELATIONS.filter((key) => op.place?.[key]),
+      const keys = PLACE_KEYS.filter((key) => op.place?.[key]),
         ref = keys.length === 1 && keys[0] !== 'inside' ? op.place![keys[0]] : undefined;
       if (
         layout &&
@@ -549,53 +429,64 @@ function perform(
         ref !== item.id &&
         isLayoutNode(item) &&
         (layout.pending.has(ref) ||
-          (layout.batch.has(ref) && !flattenItems(page.items).some((entry) => entry.id === ref)))
+          (layout.batch.has(ref) && !all().some((entry) => entry.id === ref)))
       ) {
         layout.hints.set(item.id, op.place!);
         delete op.place;
       }
       if (layout && unpositioned && !op.place && isLayoutNode(item)) layout.pending.add(item.id);
       else {
-        if (!op.place && unpositioned) op.place = flowPlacement(item.id, edges, pageItems);
+        if (!op.place && unpositioned) op.place = flowPlacement(item.id, graph?.edges, obstacles());
         if (!op.place) {
-          const anchor = labelStackAnchor(item, pageItems);
+          const anchor = labelStackAnchor(item, obstacles);
           if (anchor) op.place = { rightOf: anchor };
         }
         if (!op.place && unpositioned) {
-          const free = freeSpaceOrigin(item, pageItems, options.agentPlaceGap ?? 32);
+          const free = freeSpaceOrigin(item, obstacles(), options.agentPlaceGap ?? 32);
           if (free) item = { ...item, ...free };
         }
       }
-      let colorIndex = flattenItems(page.items).filter((entry) =>
-        AGENT_NODE_KINDS.has(entry.kind),
-      ).length;
-      agentDefaults(item, () => AGENT_FILLS[colorIndex++ % AGENT_FILLS.length]);
+      additions.defaults(item);
     }
     if (op.place) {
       const gap =
         op.place.gap ??
-        textPlaceGap(item, op.place, flattenItems(page.items), raw) ??
+        textPlaceGap(item, op.place, all(), raw) ??
         (origin.startsWith('agent:') ? (options.agentPlaceGap ?? 32) : 32);
-      const pageItems = flattenItems(page.items);
+      const pageItems = all();
       if (origin.startsWith('agent:')) {
         const { rightOf, leftOf, above, below, near } = op.place,
           ref = rightOf ?? leftOf ?? above ?? below ?? near;
         // Beside a node the layout moves later: take the plain slot and follow that node.
         const follows = !!ref && !!layout && (layout.pending.has(ref) || layout.attached.has(ref));
         if (follows) layout!.attached.set(item.id, ref!);
-        const occupied = follows ? [] : solid(pageItems);
-        const placed = placeAgentItem(item, { ...op.place, gap }, occupied, pageItems, links);
+        const occupied = follows ? [] : obstacles();
+        const placed = placeAgentItem(
+          item,
+          { ...op.place, gap },
+          occupied,
+          pageItems,
+          graph?.links,
+        );
         item = placed.item;
         const byId = new Map(pageItems.map((entry) => [entry.id, entry]));
         for (const shift of placed.shifts) shiftItem(byId.get(shift.id)!, shift, moved, inverse);
-      } else item = placeItem(item, { ...op.place, gap }, pageItems);
+      } else item = placeItem(item, { ...op.place, gap }, obstacles(), pageItems);
     }
     const list = parent ? (parent.item.children ??= []) : page.items;
     if (op.index !== undefined && op.index > list.length)
       throw new Error('Insert index is outside the target list.');
     list.splice(op.index ?? list.length, 0, item);
     inverse = [{ op: 'remove', id: item.id }, ...inverse];
-    created = flattenItems([item]).map((i) => i.id);
+    const added = flattenItems([item]);
+    created = added.map((i) => i.id);
+    if (pages) {
+      if (parent || op.index !== undefined) pages.delete(page);
+      else {
+        additions.appended(item, added);
+        pages.set(page, additions);
+      }
+    }
     return {
       op: {
         op: 'add',
@@ -610,7 +501,7 @@ function perform(
     };
   }
   if (op.op === 'set') {
-    const at = requireItem(doc, op.id);
+    const at = position?.(op.id) ?? requireItem(doc, op.id);
     const oldLookup = Object.hasOwn(op.patch, 'children')
       ? new Map(flattenItems(at.page.items).map((item) => [item.id, item]))
       : undefined;
@@ -915,13 +806,27 @@ function fitToDoc(op: Op, doc: AnnieDoc): Op | undefined {
   return op;
 }
 export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocModel {
+  return createModel(initial, options);
+}
+
+/** Browser-only input rules run after structural validation and before resolving references. */
+export function createModel(
+  initial: AnnieDoc | undefined,
+  options: DocOptions,
+  host?: {
+    page: () => string;
+    refresh: (changes?: DocumentIndex) => void;
+    prepare: PrepareOp;
+  },
+): DocModel {
   if (options.sanitizeHTML) assertEffectiveSanitizer(options.sanitizeHTML);
   const loadInitial = (doc: AnnieDoc) => {
     return migrate(doc, kindDefaultsFrom(options.kinds));
   };
   let state = initial ? loadInitial(initial) : defaultDoc();
   validateDoc(state, options);
-  let index = new Map(allItems(state).map((item) => [item.id, item]));
+  let current = indexDoc(state),
+    session = new Session();
   const observedItems = new Map<string, Signal<Item | undefined>>(),
     observedFields = new Map<string, Map<keyof Item, Signal<unknown>>>(),
     observedChildren = new Map<string, Signal<readonly string[]>>();
@@ -937,21 +842,27 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
     return result;
   };
   const childIds = (id: string) =>
-    (index.get(id)?.children ?? state.pages.find((page) => page.id === id)?.items ?? []).map(
-      (item) => item.id,
-    );
-  const reindex = () => {
-    index = new Map(allItems(state).map((item) => [item.id, item]));
+    (
+      current.items.get(id)?.children ??
+      state.pages.find((page) => page.id === id)?.items ??
+      []
+    ).map((item) => item.id);
+  const notifySignals = (changed?: DocumentIndex) => {
+    host?.refresh(changed);
     batch(() => {
       for (const [id, observed] of observedItems) {
-        const next = index.get(id);
+        if (changed && !changed.items.has(id)) continue;
+        const next = current.items.get(id);
         if (!equal(observed.peek(), next)) observed.value = frozenCopy(next);
       }
-      for (const [id, fields] of observedFields)
+      for (const [id, fields] of observedFields) {
+        if (changed && !changed.items.has(id)) continue;
         for (const [key, observed] of fields) {
-          const next = index.get(id)?.[key];
+          const next = current.items.get(id)?.[key];
           if (!equal(observed.peek(), next)) observed.value = frozenCopy(next);
         }
+      }
+      if (changed) return;
       for (const [id, observed] of observedChildren) {
         const next = childIds(id);
         if (!equal(observed.peek(), next)) observed.value = Object.freeze(next);
@@ -961,17 +872,6 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
   const listeners = new Set<(event: ChangeEvent) => void>(),
     history: Entry[] = [],
     future: Entry[] = [];
-  let revision = 0;
-  const sessionLog: ChangeSlice[] = [];
-  const written = new Map<string, ItemStamp>(),
-    removed = new Map<string, ItemStamp>();
-  /**
-   * Who gave each item its position and size this session, newest last, as `[geometry, origin]`.
-   * The layout moves only items an agent placed. Returning to an earlier geometry, as undo does,
-   * returns to its origin, so an undone drag leaves the item agent-placed.
-   */
-  const placedBy = new Map<string, [string, string][]>();
-  const placement = (item: Item) => [item.x, item.y, item.w, item.h, item.rotation ?? 0].join();
   const hideAgent = () => options.agentHistory === 'hidden';
   const agentOrigin = (origin: string) => origin.startsWith('agent:');
   const walkBack = (stack: { origin: string }[], keep: (origin: string) => boolean) => {
@@ -979,72 +879,34 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
     while (index >= 0 && !keep(stack[index].origin)) index--;
     return index;
   };
-  const pageOf = (doc: AnnieDoc) => {
-    const map = new Map<string, string>();
-    for (const page of doc.pages)
-      for (const item of flattenItems(page.items)) map.set(item.id, page.id);
-    return map;
-  };
-  const stampTransition = (before: AnnieDoc, after: AnnieDoc, rev: number, origin: string) => {
-    const beforeItems = new Map(allItems(before).map((item) => [item.id, item])),
-      afterItems = new Map(allItems(after).map((item) => [item.id, item])),
-      beforePages = pageOf(before),
-      afterPages = pageOf(after);
-    for (const [id, item] of afterItems) {
-      const prev = beforeItems.get(id);
-      if (!prev || !equal(prev, item)) {
-        // The creator survives edits; a restored item keeps the creator it had, or none if it predates the session.
-        const gone = removed.get(id),
-          creator = prev ? written.get(id)?.creator : gone ? gone.creator : origin;
-        written.set(id, {
-          revision: rev,
-          origin,
-          kind: item.kind,
-          page: afterPages.get(id)!,
-          ...(creator ? { creator } : {}),
-        });
-        removed.delete(id);
-        const key = placement(item);
-        if (!prev || placement(prev) !== key) {
-          const trail = prev ? (placedBy.get(id) ?? []) : [],
-            seen = trail.findIndex(([geometry]) => geometry === key);
-          if (seen >= 0) trail.length = seen + 1;
-          else trail.push([key, origin]);
-          placedBy.set(id, trail.slice(-8));
-        }
-      }
-    }
-    for (const [id, item] of beforeItems) {
-      if (!afterItems.has(id)) {
-        const creator = written.get(id)?.creator;
-        written.delete(id);
-        placedBy.delete(id);
-        removed.set(id, {
-          revision: rev,
-          origin,
-          kind: item.kind,
-          page: beforePages.get(id)!,
-          ...(creator ? { creator } : {}),
-        });
-      }
-    }
-  };
-  const resetSession = () => {
-    revision = 0;
-    sessionLog.length = 0;
-    written.clear();
-    removed.clear();
-    placedBy.clear();
-  };
-  const commitSession = (
-    slice: Omit<ChangeSlice, 'revision'>,
-    before: AnnieDoc,
-    after: AnnieDoc,
+  const commit = (
+    doc: AnnieDoc,
+    next: DocumentIndex,
+    entry: Entry,
+    {
+      pinned,
+      restore,
+      label = entry.label,
+    }: {
+      pinned?: ReadonlySet<string>;
+      restore?: ReadonlyMap<string, boolean>;
+      label?: string;
+    },
   ) => {
-    revision += 1;
-    stampTransition(before, after, revision, slice.origin);
-    sessionLog.push({ ...slice, revision, ops: clone(slice.ops) });
-    if (sessionLog.length > LIMITS.maxSessionLog) sessionLog.shift();
+    const { ops, origin } = entry;
+    const { revision, placements } = session.commit(
+      { ops, origin, label },
+      current,
+      next,
+      pinned,
+      restore,
+    );
+    entry.placements = placements;
+    state = doc;
+    const local = current.slots === next.slots;
+    if (local) for (const [id, item] of next.items) current.items.set(id, item);
+    else current = next;
+    notifySignals(local ? next : undefined);
     return revision;
   };
   const emit = (
@@ -1066,11 +928,58 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
       }
     }
   };
+  const replay = (undo: boolean, at: number) => {
+    if (options.readonly || at < 0) return false;
+    const source = undo ? history : future;
+    const entry = source[at];
+    const selective = at !== source.length - 1;
+    const operations = undo && selective ? selectiveInverse(entry, state) : entry.inverse;
+    const draft = cloneDoc(state),
+      ops: Op[] = [],
+      inverse: Op[] = [];
+    try {
+      for (const raw of operations) {
+        const op = selective ? fitToDoc(raw, draft) : raw;
+        if (!op) continue;
+        const change = perform(draft, op, 'user', options);
+        ops.push(change.op, ...(change.effects ?? []));
+        inverse.unshift(...change.inverse);
+      }
+      validateDoc(draft, options);
+    } catch {
+      return false;
+    }
+    const next = indexDoc(draft);
+    const label = `${undo ? 'Undo' : 'Redo'} ${entry.label ?? 'change'}`;
+    const reverse: Entry = {
+      ops,
+      inverse,
+      before: trace(state, inverse, current),
+      after: trace(draft, inverse, next),
+      origin: entry.origin,
+      label: entry.label,
+    };
+    source.splice(at, 1);
+    (undo ? future : history).push(reverse);
+    const revision = commit(draft, next, reverse, { restore: entry.placements, label });
+    emit({ ...reverse, label, revision });
+    return true;
+  };
+  const reset = (doc: AnnieDoc, label: string) => {
+    if (options.readonly) throw new Error('This document is read-only.');
+    validateDoc(doc, options);
+    state = doc;
+    current = indexDoc(state);
+    history.length = future.length = 0;
+    session = new Session();
+    notifySignals();
+    emit({ ops: [], inverse: [], origin: 'api', label, revision: 0 });
+  };
   const model: DocModel = {
     itemSignal(id) {
       let observed = observedItems.get(id);
       if (!observed) {
-        observed = signal(frozenCopy(index.get(id)));
+        observed = signal(frozenCopy(current.items.get(id)));
         observedItems.set(id, observed);
       }
       return observed;
@@ -1083,7 +992,7 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
       }
       let observed = fields.get(key);
       if (!observed) {
-        observed = signal<unknown>(frozenCopy(index.get(id)?.[key]));
+        observed = signal<unknown>(frozenCopy(current.items.get(id)?.[key]));
         fields.set(key, observed);
       }
       return observed as ReadonlySignal<Item[typeof key] | undefined>;
@@ -1111,15 +1020,26 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         result.errors.push({ index: 0, code: 'READONLY', message: 'This document is read-only.' });
         return result;
       }
+      const expected = applyOptions.expectedContext;
       if (
-        applyOptions.expectedRevision !== undefined &&
-        (!Number.isSafeInteger(applyOptions.expectedRevision) ||
-          applyOptions.expectedRevision !== revision)
+        expected !== undefined &&
+        (expected?.sessionId !== session.id ||
+          expected.pageId !== model.context.pageId ||
+          !Number.isInteger(expected.revision))
       ) {
         result.errors.push({
           index: 0,
+          code: 'STALE_CONTEXT',
+          message: 'The session or page changed. Read the board again before editing.',
+        });
+        return result;
+      }
+      for (const cursor of [applyOptions.expectedRevision, expected?.revision]) {
+        if (cursor === undefined || cursor === session.revision) continue;
+        result.errors.push({
+          index: 0,
           code: 'STALE_REVISION',
-          message: `Read the board again before editing. Expected revision ${applyOptions.expectedRevision}; current revision is ${revision}.`,
+          message: `Read the board again before editing. Expected revision ${cursor}, current revision is ${session.revision}.`,
         });
         return result;
       }
@@ -1132,10 +1052,8 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         });
         return result;
       }
-      let draft: AnnieDoc;
       try {
         assertSafeJSON(ops);
-        draft = cloneDoc(state);
       } catch (error) {
         result.errors.push({
           index: 0,
@@ -1144,20 +1062,31 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         });
         return result;
       }
-      const remapped = origin.startsWith('agent:')
-        ? remapAgentCreateIds(draft, ops)
-        : { ops, warnings: [] as ApplyIssue[] };
-      result.warnings.push(...remapped.warnings);
+      const { batch, source, warnings, failures } = prepareBatch(
+        ops,
+        origin,
+        current.items,
+        host?.prepare,
+      );
+      if (!lenient && failures.length)
+        return { ...result, errors: failures.sort((a, b) => a.index - b.index) };
+      result.warnings = warnings;
+      const agent = origin.startsWith('agent:');
+      const local =
+        !lenient && !options.kinds?.some((kind) => kind.schema)
+          ? localDraft(state, current, batch, agent)
+          : undefined;
+      let draft = local?.doc ?? cloneDoc(state);
       const concrete: Op[] = [],
-        inverse: Op[] = [],
-        failures: ApplyIssue[] = [];
-      const creationOps = new Map<string, number>();
+        inverse: Op[] = [];
+      const creationOps = new Map<string, number>(),
+        editOps = new Map<string, number>(),
+        pinned = new Set<string>();
       /** Items named by the batch's own set, order, and reparent changes; `true` when order or parent changed. */
       const touched = new Map<string, boolean>();
       const mediaIds = () =>
         new Set(concrete.filter((op) => op.op === 'media.set').map((op) => op.id));
-      const batch = remapped.ops;
-      const graph = origin.startsWith('agent:') ? batchLinks(batch) : undefined;
+      const graph = agent && !local ? batchLinks(batch) : undefined;
       const mode = applyOptions.layout ?? options.agentLayout ?? 'auto';
       const layout: PendingLayout | undefined =
         graph && mode !== 'none'
@@ -1165,58 +1094,26 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
               pending: new Set(),
               attached: new Map(),
               hints: new Map(),
-              batch: new Set(batch.map((op) => (op?.op === 'add' && op.item?.id) || '')),
-              sized: new Set(
-                batch.flatMap((op) =>
-                  op?.op === 'add' &&
-                  op.item?.id &&
-                  (op.item.w !== undefined || op.item.h !== undefined)
-                    ? [op.item.id]
-                    : op?.op === 'set' &&
-                        typeof op.id === 'string' &&
-                        op.patch &&
-                        (op.patch.w !== undefined || op.patch.h !== undefined)
-                      ? [op.id]
-                      : [],
-                ),
-              ),
+              batch: new Set(batch.flatMap((op) => (op.op === 'add' ? [op.item.id!] : []))),
+              sized: new Set(),
               resized: new Map(),
-              headed: new Set(
-                batch.flatMap((op) =>
-                  op?.op === 'add' && op.item?.id && op.item.heads !== undefined
-                    ? [op.item.id]
-                    : [],
-                ),
-              ),
+              headed: new Set(),
             }
           : undefined;
       const orgChart = typeof mode === 'object' && mode.shape === 'org';
-      // Sizes before the batch, so a correction that grows a chart box lays the chart out again.
-      const sizes = layout
-        ? new Map(allItems(draft).map((item) => [item.id, [item.w, item.h]]))
-        : undefined;
       const adds = new Map<string, Extract<Op, { op: 'add' }>>();
+      const pages =
+        graph && !lenient ? new Map<Page, ReturnType<typeof pageAdditions>>() : undefined;
+      const plan = { graph, layout, pages, position: local?.position };
       let layoutIndex = -1;
       /** Items moved to make room, with the op that moved them. */
       const moved = new Map<string, number>();
-      for (let index = 0; index < batch.length; index++) {
+      for (const [i, raw] of batch.entries()) {
+        const index = source[i];
         const snapshot = lenient ? cloneDoc(draft) : undefined;
         try {
-          const error = schemaError(OpSchema, batch[index]);
-          if (error) throw new Error(error);
-          const change = perform(
-            draft,
-            batch[index],
-            origin,
-            options,
-            graph?.links,
-            graph?.edges,
-            layout,
-          );
-          if (change.op.op === 'add' && layout) {
-            adds.set(String(change.op.item.id), change.op);
-            if (layoutIndex < 0 && layout.pending.size) layoutIndex = index;
-          }
+          if (raw.op !== 'add') pages?.clear();
+          const change = perform(draft, raw, origin, options, plan);
           if (origin !== 'user' && result.created.length + change.created.length > LIMITS.maxBatch)
             throw new Error(
               `An agent batch may create at most ${LIMITS.maxBatch} items, including nested children.`,
@@ -1228,6 +1125,29 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
               origin,
               new Set([...mediaIds(), ...(change.op.op === 'media.set' ? [change.op.id] : [])]),
             );
+          for (const effect of change.effects ?? [])
+            if (effect.op === 'set') editOps.set(effect.id, index);
+          if (raw.op === 'set') {
+            editOps.set(raw.id, index);
+            if (raw.patch.x !== undefined || raw.patch.y !== undefined) pinned.add(raw.id);
+          }
+          if (
+            raw.op === 'add' &&
+            (raw.item.x !== undefined || raw.item.y !== undefined) &&
+            raw.item.id
+          )
+            pinned.add(raw.item.id);
+          if (layout && (raw.op === 'add' || raw.op === 'set')) {
+            const id = raw.op === 'add' ? raw.item.id! : raw.id;
+            const fields = raw.op === 'add' ? raw.item : raw.patch;
+            if (fields.w !== undefined || fields.h !== undefined) layout.sized.add(id);
+            if (change.op.op === 'add') {
+              adds.set(id, change.op);
+              if (fields.heads !== undefined) layout.headed.add(id);
+              if (layoutIndex < 0 && (layout.pending.size || change.op.item.kind === 'connector'))
+                layoutIndex = index;
+            }
+          }
           concrete.push(change.op, ...change.moved, ...(change.effects ?? []));
           inverse.unshift(...change.inverse);
           result.created.push(...change.created);
@@ -1243,32 +1163,66 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
               touched.set(op.id, touched.get(op.id) || op.op !== 'set');
         } catch (error) {
           if (snapshot) draft = snapshot;
+          if (raw.op === 'add' && raw.item.id) {
+            pages?.clear();
+            layout?.pending.delete(raw.item.id);
+            layout?.hints.delete(raw.item.id);
+            layout?.attached.delete(raw.item.id);
+          }
           failures.push({
             index,
             code: 'INVALID_OP',
-            message: `${batch[index]?.op ?? 'operation'} #${index + 1}: ${error instanceof Error ? error.message : String(error)}`,
+            message: `${raw.op} #${index + 1}: ${error instanceof Error ? error.message : String(error)}`,
           });
         }
       }
-      if (layout && sizes)
-        for (const item of allItems(draft)) {
-          const before = sizes.get(item.id);
-          if (before && (before[0] !== item.w || before[1] !== item.h))
-            layout.resized.set(item.id, { w: before[0], h: before[1] });
+      if (layout) layout.batch = new Set(adds.keys());
+      if (lenient && failures.length) {
+        failures.sort((a, b) => a.index - b.index);
+        const skipped = new Set(failures.map((issue) => issue.index));
+        result.warnings = result.warnings.filter((issue) => !skipped.has(issue.index));
+      }
+      if (!lenient && failures.length) {
+        result.errors = failures;
+        result.created = [];
+        result.warnings = [];
+        return result;
+      }
+      if (lenient && !concrete.length) {
+        result.skipped = failures;
+        result.created = [];
+        return result;
+      }
+      if (lenient && failures.length) result.skipped = failures;
+      const next = local?.changes() ?? indexDoc(draft);
+      const lookup = next.items;
+      if (layout && touched.size)
+        for (const item of lookup.values()) {
+          const before = current.items.get(item.id);
+          if (before && (before.w !== item.w || before.h !== item.h))
+            layout.resized.set(item.id, before);
         }
       if (
         layout &&
-        (layout.pending.size || orgChart || layout.resized.size) &&
-        (lenient || !failures.length)
+        (layout.pending.size ||
+          orgChart ||
+          layout.resized.size ||
+          [...adds.values()].some((op) => op.item.kind === 'connector'))
       ) {
         const shifted: Op[] = [],
           grown: Op[] = [],
           undo: Op[] = [];
         let rewritten = new Set<string>();
-        layoutIndex = Math.max(0, layoutIndex);
+        if (layoutIndex < 0)
+          layoutIndex =
+            [...layout.resized.keys()]
+              .map((id) => editOps.get(id))
+              .find((index) => index !== undefined) ??
+            source[0] ??
+            0;
         try {
           rewritten = layoutPages(draft.pages, layout, {
-            placed: (id) => !!placedBy.get(id)?.at(-1)?.[1].startsWith('agent:'),
+            placed: (id) => !pinned.has(id) && session.agentPlaced(id),
             shift: (item, shift) => shiftItem(item, shift, shifted, undo),
             resize: (item, size) => {
               const before: Partial<Item> = {},
@@ -1295,107 +1249,72 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
           });
         }
         // Stored add operations carry the final coordinates, so history and redo agree.
-        const final = new Map(allItems(draft).map((item) => [item.id, item]));
         for (const [id, op] of adds)
           if (
             (layout.pending.has(id) ||
               layout.attached.has(id) ||
               layout.hints.has(id) ||
               rewritten.has(id)) &&
-            final.has(id)
+            lookup.has(id)
           )
-            op.item = clone(final.get(id)!);
+            op.item = clone(lookup.get(id)!);
         concrete.push(...shifted, ...grown);
         inverse.unshift(...undo.reverse());
         for (const op of shifted)
           if (op.op === 'set' && !moved.has(op.id)) moved.set(op.id, layoutIndex);
       }
-      if (!lenient && !failures.length) {
+      if (!lenient || layout) {
         try {
-          validateDoc(draft, options, origin, mediaIds());
+          if (local) {
+            for (const id of editOps.keys()) {
+              const item = lookup.get(id)!;
+              assertSafeJSON(item, next.slots.get(id)!.depth);
+              const error = schemaError(ItemSchema, item);
+              if (error) throw new Error(error);
+            }
+          } else validateDoc(draft, options, origin, mediaIds());
         } catch (error) {
-          failures.push({
-            index: Math.max(0, ops.length - 1),
+          result.errors.push({
+            index: layoutIndex >= 0 ? layoutIndex : (source.at(-1) ?? 0),
             code: 'INVALID_DOCUMENT',
             message: error instanceof Error ? error.message : String(error),
           });
+          result.created = [];
+          result.warnings = [];
+          return result;
         }
       }
-      if (!lenient && failures.length) {
-        result.errors = failures;
-        result.created = [];
-        result.warnings = [];
-        return result;
-      }
-      if (lenient && !concrete.length) {
-        result.skipped = failures;
-        result.created = [];
-        return result;
-      }
-      if (lenient && failures.length) result.skipped = failures;
-      // Created items and items moved to make room, compared with shapes on their own page.
-      const lookup = new Map<string, Item>(),
-        pageOfItem = new Map<string, Item[]>();
-      for (const page of draft.pages) {
-        const list = flattenItems(page.items);
-        for (const item of list) {
-          lookup.set(item.id, item);
-          pageOfItem.set(item.id, list);
+      const resized = new Map<string, number>();
+      if (graph)
+        for (const [id, index] of editOps) {
+          const before = current.items.get(id),
+            after = lookup.get(id);
+          if (before && after && (before.w !== after.w || before.h !== after.h))
+            resized.set(id, index);
         }
-      }
-      const placed: [string, number, boolean][] = [
-        ...result.created.map((id): [string, number, boolean] => [
-          id,
-          creationOps.get(id) ?? 0,
-          false,
-        ]),
-        ...[...moved].map(([id, index]): [string, number, boolean] => [id, index, true]),
-      ];
-      for (const [id, index, shifted] of placed) {
-        const item = lookup.get(id);
-        if (!item || item.kind === 'connector' || isOverlay(item) || item.children?.length)
-          continue;
-        const box = itemBounds(item, lookup);
-        const other = pageOfItem
-          .get(id)!
-          .find(
-            (other) =>
-              other.id !== id &&
-              !other.children?.length &&
-              other.kind !== 'connector' &&
-              !isOverlay(other) &&
-              overlaps(box, itemBounds(other, lookup)),
-          );
-        if (other)
-          result.warnings.push({
-            index,
-            code: 'OVERLAPS_EXISTING',
-            message: shifted
-              ? `Item ${id}, moved to make room, overlaps ${other.id}.`
-              : `Item ${id} overlaps another item.`,
-          });
-      }
+      result.warnings.push(
+        ...overlapWarnings(draft.pages, creationOps, moved, resized, current.items),
+      );
       result.ok = true;
       result.created = result.created.filter((id) => lookup.has(id));
       for (const [id, structural] of touched) {
-        const before = index.get(id),
+        const before = current.items.get(id),
           after = lookup.get(id);
         if (before && after && (structural || !equal(before, after))) result.updated.push(id);
       }
-      for (const id of index.keys()) if (!lookup.has(id)) result.removed.push(id);
+      if (!local)
+        for (const id of current.items.keys()) if (!lookup.has(id)) result.removed.push(id);
       if (moved.size) result.moved = [...moved.keys()];
       if (applyOptions.dryRun || !concrete.length) return result;
       const entry: Entry = {
         ops: concrete,
         inverse,
-        before: trace(state, inverse),
-        after: trace(draft, inverse),
+        before: trace(state, inverse, current),
+        after: trace(draft, inverse, next),
         origin,
         label: applyOptions.label,
       };
-      const committed = state;
-      state = draft;
-      reindex();
+      const revision = commit(draft, next, entry, { pinned });
       const previous = history.at(-1);
       if (
         applyOptions.merge &&
@@ -1406,42 +1325,31 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         previous.ops.push(...entry.ops);
         previous.inverse.unshift(...entry.inverse);
         previous.before = traceBefore(previous.before, entry.before);
-        previous.after = trace(state, previous.inverse);
+        previous.placements = new Map([...entry.placements!, ...previous.placements!]);
+        previous.after = trace(state, previous.inverse, current);
       } else {
         history.push(entry);
         if (history.length > LIMITS.maxHistory) history.shift();
       }
       future.length = 0;
-      emit({
-        ...entry,
-        revision: commitSession(
-          { origin, label: applyOptions.label, ops: concrete },
-          committed,
-          state,
-        ),
-      });
+      emit({ ...entry, revision });
       return result;
     },
     get(id) {
-      return clone(index.get(id));
+      return clone(current.items.get(id));
     },
     query(selector) {
       return queryDoc(state, selector);
     },
     describe(describeOptions) {
-      return describeDoc(state, describeOptions, { written, removed });
+      return describeDoc(state, describeOptions, {
+        written: session.written,
+        removed: session.removed,
+        slots: current.slots,
+      });
     },
     changesSince(since, changeOptions) {
-      const cursor = revision;
-      if (!Number.isFinite(since) || since >= cursor) return { cursor, since, changes: [] };
-      const oldest = sessionLog[0];
-      if (oldest && since + 1 < oldest.revision)
-        return { cursor, since, changes: [], truncated: true };
-      let changes = sessionLog.filter((slice) => slice.revision > since);
-      const origin = changeOptions?.origin;
-      if (origin === 'agent') changes = changes.filter((slice) => agentOrigin(slice.origin));
-      else if (origin !== undefined) changes = changes.filter((slice) => slice.origin === origin);
-      return { cursor, since, changes: clone(changes) };
+      return session.changesSince(since, changeOptions);
     },
     kindsSince(since) {
       return kindsSince(since);
@@ -1460,120 +1368,33 @@ export function createDoc(initial?: AnnieDoc, options: DocOptions = {}): DocMode
         : hideAgent()
           ? walkBack(history, (origin) => !agentOrigin(origin))
           : history.length - 1;
-      if (index < 0) return false;
-      const entry = history[index],
-        selective = index !== history.length - 1,
-        ops = selective ? selectiveInverse(entry, state) : entry.inverse,
-        draft = cloneDoc(state),
-        actual: Op[] = [],
-        redo: Op[] = [];
-      try {
-        for (const raw of ops) {
-          const op = selective ? fitToDoc(raw, draft) : raw;
-          if (!op) continue;
-          const result = perform(draft, op, 'user', options);
-          actual.push(result.op, ...(result.effects ?? []));
-          redo.unshift(...result.inverse);
-        }
-        validateDoc(draft, options);
-      } catch {
-        return false;
-      }
-      const reverse: Entry = {
-        ops: actual,
-        inverse: redo,
-        before: trace(state, redo),
-        after: trace(draft, redo),
-        origin: entry.origin,
-        label: entry.label,
-      };
-      const before = state;
-      state = draft;
-      reindex();
-      history.splice(index, 1);
-      future.push(reverse);
-      const label = `Undo ${entry.label ?? 'change'}`;
-      emit({
-        ops: actual,
-        inverse: redo,
-        origin: entry.origin,
-        label,
-        revision: commitSession({ origin: entry.origin, label, ops: actual }, before, state),
-      });
-      return true;
+      return replay(true, index);
     },
     redo() {
-      if (options.readonly) return false;
-      const index = hideAgent()
-        ? walkBack(future, (origin) => !agentOrigin(origin))
-        : future.length - 1;
-      if (index < 0) return false;
-      const reverse = future[index],
-        selective = index !== future.length - 1;
-      const draft = cloneDoc(state),
-        ops: Op[] = [],
-        inverse: Op[] = [];
-      try {
-        for (const raw of reverse.inverse) {
-          const op = selective ? fitToDoc(raw, draft) : raw;
-          if (!op) continue;
-          const change = perform(draft, op, 'user', options);
-          ops.push(change.op, ...(change.effects ?? []));
-          inverse.unshift(...change.inverse);
-        }
-        validateDoc(draft, options);
-      } catch {
-        return false;
-      }
-      const entry: Entry = {
-        ops,
-        inverse,
-        before: trace(state, inverse),
-        after: trace(draft, inverse),
-        origin: reverse.origin,
-        label: reverse.label,
-      };
-      const before = state;
-      state = draft;
-      reindex();
-      future.splice(index, 1);
-      history.push(entry);
-      const label = `Redo ${entry.label ?? 'change'}`;
-      emit({
-        ops,
-        inverse,
-        origin: entry.origin,
-        label,
-        revision: commitSession({ origin: entry.origin, label, ops }, before, state),
-      });
-      return true;
+      return replay(
+        false,
+        hideAgent() ? walkBack(future, (origin) => !agentOrigin(origin)) : future.length - 1,
+      );
     },
     load(doc) {
-      if (options.readonly) throw new Error('This document is read-only.');
-      const next = loadInitial(doc);
-      validateDoc(next, options);
-      state = next;
-      reindex();
-      history.length = 0;
-      future.length = 0;
-      resetSession();
-      emit({ ops: [], inverse: [], origin: 'api', label: 'Load document', revision: 0 });
+      reset(loadInitial(doc), 'Load document');
     },
     clear() {
-      if (options.readonly) throw new Error('This document is read-only.');
-      state = defaultDoc();
-      reindex();
-      history.length = 0;
-      future.length = 0;
-      resetSession();
-      emit({ ops: [], inverse: [], origin: 'api', label: 'Clear document', revision: 0 });
+      reset(defaultDoc(), 'Clear document');
     },
     on(_type, callback) {
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
+    get context() {
+      return {
+        revision: session.revision,
+        sessionId: session.id,
+        pageId: host?.page() ?? state.pages[0].id,
+      };
+    },
     get revision() {
-      return revision;
+      return session.revision;
     },
     get canUndo() {
       return hideAgent() ? history.some((entry) => !agentOrigin(entry.origin)) : history.length > 0;

@@ -1,4 +1,4 @@
-import { layoutRichText, parseRichText, richLineWidth } from './richText';
+import { layoutRichText, parseRichText, richLineWidth, type TextLine } from './richText';
 import type { Item, ItemText, Op, Placement } from './types';
 
 /** Shapes whose label is laid out inside the box. */
@@ -73,12 +73,46 @@ function boxFromInner(kind: string, innerW: number, innerH: number): { w: number
     : { w: innerW / innerRatio, h: innerH / innerRatio };
 }
 
+// A painted glyph is narrower than the conservative advance used to size a new shape.
+export const PAINT_ADVANCE = 0.53;
+
+/** The SVG and headless marks share row wrapping, baselines, and alignment. */
+export function labelRows(item: Item, text: ItemText) {
+  const size = textFontSize(text);
+  const { pad, innerRatio, lineHeight } = boxMetrics(item.kind);
+  const width = innerSize(item.kind, item.w, item.h).w;
+  const xPad = innerRatio === 1 ? pad : (item.w - width) / 2;
+  const yPad = item.kind === 'ellipse' ? xPad : item.kind === 'diamond' ? 0 : pad;
+  const align = text.align ?? (item.kind === 'text' ? 'start' : 'center');
+  const anchor = align === 'start' ? xPad : align === 'end' ? item.w - xPad : item.w / 2;
+  const parsed =
+    text.format === 'md'
+      ? parseRichText(text.value)
+      : text.value.split('\n').map((line): TextLine => ({ kind: 'p', runs: [{ text: line }] }));
+  const rows = layoutRichText(parsed, width, size, PAINT_ADVANCE);
+  const total = rows.reduce((sum, row) => sum + row.size * lineHeight, 0);
+  let top =
+    text.valign === 'top'
+      ? yPad
+      : text.valign === 'bottom'
+        ? item.h - yPad - total
+        : (item.h - total) / 2;
+  const laid = rows.map((row) => {
+    const h = row.size * lineHeight;
+    const positioned = { ...row, top, h };
+    top += h;
+    return positioned;
+  });
+  return { size, align, anchor, parsed, laid };
+}
+
 /** Minimum box that can hold `text` for a labeled shape, wrapping long lines. */
 export function labeledBoxSize(
   kind: string,
   text: ItemText,
   w = 0,
   h = 0,
+  wrapAtWidth = false,
 ): { w: number; h: number } {
   const fontPx = textFontSize(text);
   const { lineHeight } = boxMetrics(kind);
@@ -89,7 +123,10 @@ export function labeledBoxSize(
     : Math.max(1, ...value.split('\n').map((line) => line.length * fontPx * TEXT_ADVANCE));
   const provided = innerSize(kind, w, h);
   const cap = kind === 'text' ? TEXT_MAX_INNER : MAX_INNER;
-  const wrapInner = Math.min(unconstrained, Math.max(cap, provided.w));
+  const wrapInner = Math.min(
+    unconstrained,
+    wrapAtWidth && provided.w > 0 ? provided.w : Math.max(cap, provided.w),
+  );
   const contentH = rich
     ? layoutRichText(rich, wrapInner, fontPx, TEXT_ADVANCE).reduce(
         (sum, row) => sum + row.size * lineHeight,

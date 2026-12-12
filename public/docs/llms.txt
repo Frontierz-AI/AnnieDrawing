@@ -27,10 +27,14 @@ Reads return copies. Mutating them does not edit the board.
 ```
 board.apply(ops, { origin: 'agent:name', label: 'What changed' });
 // Optional: dryRun: true, agentName: 'Name', reveal: 'none' | 'fit' | 'created',
-// layout: 'none' | { direction, shape }, presentation: { durationMs }, expectedRevision: board.revision
+// layout: 'none' | { direction, shape }, presentation: { durationMs }, expectedContext: board.context
 ```
 
-Pass `expectedRevision` from the read that informed an edit to `apply` or `board_apply`. A mismatch returns `STALE_REVISION` without applying any operation, including in lenient or dry-run mode. Read again before retrying. This guards one session only: `load()` and `clear()` reset revisions.
+Read `const expectedContext = board.context` alongside the items you plan to edit. Pass it to `board.apply(ops, { origin: 'agent:planner', expectedContext })`. The context contains `{ sessionId, pageId, revision }`. Switching the active page or replacing the document with `load()` or `clear()` can make the context stale (`STALE_CONTEXT`). A different revision in the same context returns `STALE_REVISION`. Both checks run before any edit, including in lenient and dry-run mode. Read again before retrying. `expectedRevision` alone still checks only the revision counter, which resets on load and clear.
+
+In a browser, a `set` that writes the text or table cell a person is editing returns `EDIT_CONFLICT`. Keep the draft open and retry after the person finishes. Other cells and unrelated fields remain editable.
+
+When a longer label would overlap a neighbor, automatic agent layout tries wrapping at the old width, then making room by shifting movable neighbors. Inspect `result.moved` and check for `OVERLAPS_EXISTING` warnings. Each warning names both items in a remaining overlap. Organization charts keep their own row layout.
 
 Operations: `add`, `set`, `remove`, `order`, `reparent`, `page.add`, `page.set`, `page.remove`, `meta.set`, `media.set`, `media.remove`. A failed batch changes nothing. `set` merges `style`, `text`, and `data` one level deep. Do not change `id` with `set`. `add` accepts `page`, `parent`, `index`, and `place`. `order.to` is `front`, `back`, `forward`, `backward`, or a numeric index. Kind aliases: `rectangle` → `rect`, `arrow` → `connector`. Connector `from`/`to` accept `{ item, side }`, `{ x, y }`, or a string id.
 
@@ -76,22 +80,9 @@ Media MIME: `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/avif`, 
 
 ## Query and describe
 
-Query: `kind` (string or array), `text` (substring or JS `RegExp`; JSON tools send a string), `within`, `inside`, `connectedTo`, `direction` (in/out/both), `data`, `hidden`, `locked`, `page`. `text` matches `item.text.value`, `item.name`, and table cells.
+Query: `kind` (string or array), `text` (substring or JS `RegExp`), `within`, `inside`, `connectedTo`, `direction` (in/out/both), `data`, `hidden`, `locked`, `page`. `text` matches `item.text.value`, `item.name`, and table cells.
 
 `describe` defaults: `detail: 'normal'`, `maxItems: 100`. Optional `relations`, `freeSpace`, `scope`, `page`, `selection`, `since`. Lines show `stroke` and `dash` when not default; `, by agent` marks items an agent created this session; marks are listed under `Marks:`. `changesSince(since)` returns session slices; `truncated: true` means re-read the board.
-
-## Tools
-
-Optional. Import `toolDefs` and `runTool` from `anniedrawing/agent`. Same operations as `apply` / `describe` / `query`. `runTool` uses `agent:tool` unless the call passes an `agent:` origin.
-
-| Tool | Use |
-| ---- | --- |
-| `board_describe` | Text with IDs. Start here. |
-| `board_read` | Deep JSON. Headless: `scope: 'doc'` only. |
-| `board_query` | Filters combine with AND. |
-| `board_apply` | Atomic ops. Lays out coordinate-free nodes from batch arrows, grows labels, omitted route → elbow. Optional `layout`, `reveal`, `presentation`. `dryRun` validates. Duplicate agent create ids become `id_1`. |
-| `board_snapshot` | Browser PNG. Defaults: viewport, scale 2, labels on, 32 colors, 240 KiB. |
-| `board_view_fit` | Browser camera. Optional `ids`. |
 
 ## Limits and trust
 

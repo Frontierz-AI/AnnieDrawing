@@ -1,6 +1,6 @@
 import { MEDIA_DATA_URL } from '../core/links';
 import type { AnnieDoc, ExportOptions, Item } from '../core/types';
-import { flattenItems } from '../geo/index';
+import { visibleItems } from '../geo/page';
 
 /**
  * Copy the media table with each remote picture the exported items use replaced by a data URL,
@@ -15,9 +15,9 @@ export async function inlineMedia(
 ): Promise<AnnieDoc['media']> {
   const out = { ...media },
     users = new Map<string, Item[]>();
-  for (const item of flattenItems(items)) {
+  for (const item of visibleItems(items)) {
     const source = item.media ? media[item.media] : undefined;
-    if (!source || item.hidden || MEDIA_DATA_URL.test(source.src)) continue;
+    if (!source || MEDIA_DATA_URL.test(source.src) || !/^https?:/i.test(source.src)) continue;
     users.set(item.media!, [...(users.get(item.media!) ?? []), item]);
   }
   await Promise.all(

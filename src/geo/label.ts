@@ -5,6 +5,18 @@ import { distance } from './vec';
 /** Connector labels wrap at this width, padding included, as on the stage. */
 const LABEL_WIDTH = 240;
 
+/** Reserve the unwrapped span between ranks before the route and line breaks are known. */
+export function labelSpan(text: ItemText | undefined, right: boolean): number {
+  const value = text?.value.trim();
+  if (!value) return 0;
+  const size = textFontSize(text),
+    width = value.length * size * TEXT_ADVANCE;
+  return (
+    32 +
+    (right ? Math.min(LABEL_WIDTH, width) + 16 : Math.ceil(width / LABEL_WIDTH) * size * 1.25 + 6)
+  );
+}
+
 /** Lines of a connector label as the headless box wraps them. */
 export const labelLines = (text: ItemText) =>
   wrapPlainText(text.value, LABEL_WIDTH - 16 - textFontSize(text) / 2, textFontSize(text));

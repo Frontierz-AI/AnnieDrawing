@@ -199,3 +199,121 @@ test('PNG export defaults to the entire current page at twice the resolution', a
     [500, 160],
   ]);
 });
+
+test('a selected connector fits its label in SVG, PNG and a vision snapshot', async ({ page }) => {
+  await page.goto('/?blank');
+  await page.waitForFunction(() => !!window.__anniedrawing?.length);
+  const sizes = await page.evaluate(async () => {
+    const { runTool } = await import('/src/agent/toolDefs.ts' as string);
+    const b = window.__anniedrawing![0];
+    await b.ready;
+    b.clear();
+    const dimensions = async (blob: Blob) => {
+      const view = new DataView(await blob.arrayBuffer());
+      return [view.getUint32(16), view.getUint32(20)];
+    };
+    const results = [];
+    for (const [id, x, y] of [
+      ['vertical', 0, 340],
+      ['horizontal', 340, 0],
+      ['elbow', 20, 340],
+    ] as const) {
+      b.clear();
+      b.apply([
+        {
+          op: 'add',
+          item: {
+            id,
+            kind: 'connector',
+            route: id === 'elbow' ? 'elbow' : 'straight',
+            from: { x: 0, y: 0 },
+            to: { x, y },
+            text: 'Confirmar datos de entrega',
+          },
+        },
+      ]);
+      b.select([id]);
+      b.view.fit([id]);
+      const bounds = b.view.viewport;
+      const scope = 'selection';
+      const svg = (await b.export('svg', { scope, padding: 0 })) as string;
+      const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+      const label = root.querySelector('g rect')!;
+      const [left, top, width, height] = root.getAttribute('viewBox')!.split(' ').map(Number);
+      const at = (field: string) => Number(label.getAttribute(field));
+      const png = await dimensions(
+        (await b.export('png', { scope, padding: 0, scale: 1 })) as Blob,
+      );
+      const snapshot = await dimensions(
+        (await runTool(b, 'board_snapshot', { scope, scale: 1 })) as Blob,
+      );
+      results.push({
+        framed:
+          bounds.x <= left &&
+          bounds.y <= top &&
+          bounds.x + bounds.w >= left + width &&
+          bounds.y + bounds.h >= top + height,
+        width,
+        height,
+        png,
+        snapshot,
+        contained:
+          at('x') >= left &&
+          at('x') + at('width') <= left + width &&
+          at('y') >= top &&
+          at('y') + at('height') <= top + height,
+      });
+    }
+    return results;
+  });
+  for (const { framed, width, height, png, snapshot, contained } of sizes) {
+    expect(contained).toBe(true);
+    expect(framed).toBe(true);
+    expect(Math.abs(png[0] - width)).toBeLessThan(1);
+    expect(Math.abs(png[1] - height)).toBeLessThan(1);
+    expect(snapshot[0]).toBeGreaterThanOrEqual(png[0]);
+    expect(snapshot[1]).toBeGreaterThanOrEqual(png[1]);
+  }
+});
+
+test('page reads and a pending export keep independent snapshots across nested edits', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.waitForFunction(() => !!window.__anniedrawing?.[0]);
+  const result = await page.evaluate(async () => {
+    const board = window.__anniedrawing![0];
+    await board.ready;
+    board.clear();
+    board.apply([
+      {
+        op: 'add',
+        item: { id: 'g', kind: 'group', children: [{ id: 'first', kind: 'rect', text: 'Before' }] },
+      },
+      { op: 'page.add', page: { id: 'second', name: 'Second' } },
+      { op: 'add', page: 'second', item: { kind: 'rect', id: 'other', x: 30 } },
+    ]);
+    const pages = board.pages;
+    pages[1].name = 'Modified outside the board';
+    const old = board.export('svg');
+    const updated = board.apply([
+      { op: 'set', id: 'first', patch: { text: 'After' } },
+      { op: 'set', id: 'other', patch: { x: 50 } },
+    ]);
+    const visible = board.items;
+    visible.find((item) => item.id === 'first')!.text!.value = 'Outside';
+    const current = await board.export('svg');
+    board.setPage('second');
+    return {
+      ok: updated.ok,
+      old: await old,
+      current,
+      page: board.pages[1].name,
+      other: board.items[0].x,
+    };
+  });
+  expect(result).toMatchObject({ ok: true, page: 'Second', other: 50 });
+  expect(result.old).toContain('Before');
+  expect(result.current).toContain('After');
+  expect(result.current).not.toContain('Outside');
+});

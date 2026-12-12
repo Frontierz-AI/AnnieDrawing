@@ -65,7 +65,7 @@ board.toJSON(); // portable document
 
 `describe` lines include `fill`, and `stroke` and `dash` when they are not `ink` and `solid`. `, by agent` marks items an agent created in this session; an item a person created stays unmarked after an agent edits it. A pending image reads `image (pending)`. A table reads `t1 table 4x3 header "Current point" "Next focus"`: columns × rows, then the first row (`first row` instead of `header` when `header` is not set). Marks are listed in a `Marks:` section: `  m2: circle on notes "Exactly 1 trial run" at (x,y) w×h, stroke coral`. When more items match than `maxItems`, the last line is `<n> more items not listed: ...`; use `query()` or a larger `maxItems` for detail.
 
-`query` filters combine with AND. Fields: `kind` (string or string array), `text` (substring or JS `RegExp`; JSON tools send a string), `within`, `inside`, `connectedTo`, `direction` (`in` / `out` / `both`, default `both`), `data`, `hidden`, `locked`, `page`. `text` matches `item.text.value`, `item.name`, and table cell text, with Markdown markers included. A string is case-insensitive.
+`query` filters combine with AND. Fields: `kind` (string or string array), `text` (substring or JS `RegExp`), `within`, `inside`, `connectedTo`, `direction` (`in` / `out` / `both`, default `both`), `data`, `hidden`, `locked`, `page`. `text` matches `item.text.value`, `item.name`, and table cell text, with Markdown markers included. A string is case-insensitive.
 
 `get`, `query`, `read`, and `toJSON` return copies. After `apply`, check `result.ok`, then read `result.created`, `result.updated`, and `result.removed`. Those are the stored ids; report them instead of diffing `query()` before and after.
 
@@ -92,7 +92,11 @@ const result = board.apply(ops, {
 
 `created` lists items the batch added that still exist after it. `updated` lists existing items a `set`, `order`, or `reparent` changed, including connectors detached from a removed target. `removed` lists items that existed before and are gone, including the children of a removed group and the marks of a removed target. `moved` lists existing items moved to make room. An item created and removed in the same batch is in none of them.
 
-Pass `expectedRevision` from the read that informed an edit to `apply` or `board_apply`. A mismatch returns `STALE_REVISION` without applying any operation, including in lenient or dry-run mode. Read again before retrying. This guards one session only: `load()` and `clear()` reset revisions.
+Read `const expectedContext = board.context` alongside the items you plan to edit. Pass it to `board.apply(ops, { origin: 'agent:planner', expectedContext })`. The context contains `{ sessionId, pageId, revision }`. Switching the active page or replacing the document with `load()` or `clear()` can make the context stale (`STALE_CONTEXT`). A different revision in the same context returns `STALE_REVISION`. Both checks run before any edit, including in lenient and dry-run mode. Read again before retrying. `expectedRevision` alone still checks only the revision counter, which resets on load and clear.
+
+In a browser, a `set` that writes the text or table cell a person is editing returns `EDIT_CONFLICT`. Keep the draft open and retry after the person finishes. Other cells and unrelated fields remain editable.
+
+When a longer label would overlap a neighbor, automatic agent layout tries wrapping at the old width, then making room by shifting movable neighbors. Inspect `result.moved` and check for `OVERLAPS_EXISTING` warnings. Each warning names both items in a remaining overlap. Organization charts keep their own row layout.
 
 A failed batch changes nothing. `dryRun: true` validates and does not write. It does not reserve IDs. Do not call `load()` to patch a few items. Do not set `merge: true` unless you intend to fold this commit into the previous history entry with the same origin and label. `lenient: true` is available on `apply` only.
 
@@ -358,21 +362,6 @@ board.export('png', { scope: 'viewport', scale: 2, labels: true, colors: 32 });
 PNG `labels: true` draws item IDs for vision models and defaults to a 32-color indexed PNG with a 240 KiB budget. Pass `colors` (2–256) to change the palette. The Export control stays truecolor. Raster exports embed remote images when their host allows CORS, and draw a labeled placeholder otherwise.
 
 `board.view.follow` is false once the person has panned or zoomed. While it is false, agent reveals leave the camera where the person put it; an explicit `view.fit()` still moves it.
-
-## Agent tools
-
-Optional wrapper around the same APIs. Import `toolDefs` and `runTool` from `anniedrawing/agent`. Map `name`, `description`, and `inputSchema` into the provider envelope. Do not change the operations schema.
-
-| Tool             | Use                                                                                                                                                                                                                                                                                                                                |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `board_describe` | Text with IDs. Start here.                                                                                                                                                                                                                                                                                                         |
-| `board_read`     | Deep JSON copy. Headless accepts only `scope: 'doc'`.                                                                                                                                                                                                                                                                              |
-| `board_query`    | Same filters as `query`.                                                                                                                                                                                                                                                                                                           |
-| `board_apply`    | Atomic ops. Lays out coordinate-free nodes from the batch arrows (`layout` hint), grows labels, stores omitted node tints, omitted route → elbow. Accepts `reveal` and `presentation`. Returns `created`, `updated`, `removed`. `runTool` forces an `agent:` origin (`agent:tool` if omitted). Duplicate create ids become `id_1`. |
-| `board_snapshot` | Browser PNG. Defaults: viewport, scale 2, labels on, 32 colors, 240 KiB.                                                                                                                                                                                                                                                           |
-| `board_view_fit` | Browser camera. Optional `ids`.                                                                                                                                                                                                                                                                                                    |
-
-`board_snapshot` and `board_view_fit` need a live board.
 
 ## Limits and presence
 

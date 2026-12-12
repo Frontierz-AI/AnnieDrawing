@@ -297,3 +297,30 @@ test('touch selection and double tap preserve a locked item, and user edits fail
   expect(result).toMatchObject({ ok: false, errors: [{ index: 1, code: 'LOCKED' }] });
   expect(await scene(page)).toEqual(before);
 });
+
+test('placing inside a locked group uses the same destination guard as parent', async ({
+  page,
+}) => {
+  await ready(page);
+  const result = await page.evaluate(() => {
+    const b = window.__anniedrawing![0];
+    b.apply([{ op: 'add', item: { kind: 'group', id: 'g', locked: true, children: [] } }]);
+    return b.apply(
+      [
+        { op: 'add', item: { kind: 'rect' }, place: { inside: 'g' } },
+        { op: 'add', item: { kind: 'rect' }, parent: 'g' },
+        { op: 'set', id: 'free', patch: { x: 123 } },
+      ],
+      { origin: 'user', lenient: true },
+    );
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    created: [],
+    updated: ['free'],
+    skipped: [
+      { index: 0, code: 'LOCKED' },
+      { index: 1, code: 'LOCKED' },
+    ],
+  });
+});

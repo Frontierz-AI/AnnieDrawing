@@ -1,5 +1,5 @@
-import { layoutRichText, parseRichText, type TextRun } from '../core/richText';
-import type { Item } from '../core/types';
+import type { TextRun } from '../core/richText';
+import type { labelRows } from '../core/textFit';
 import { esc, round } from '../stage/paint';
 
 const runMarkup = (runs: TextRun[]) =>
@@ -15,29 +15,15 @@ const runMarkup = (runs: TextRun[]) =>
  * Rows of `md` text as `tspan`s, laid out by the same parser and wrapping rule the stage and the
  * size heuristic use. Each row is a `tspan` with absolute `x`/`y`; headings carry their own size.
  */
-export function richTextRows(
-  item: Item,
-  size: number,
-  padding: number,
-  width: number,
-  advance: number,
-): string {
-  const text = item.text!;
-  const lineHeight = item.kind === 'note' ? 1.5 : 1.35;
-  const rows = layoutRichText(parseRichText(text.value), width, size, advance);
-  const total = rows.reduce((sum, row) => sum + row.size * lineHeight, 0);
-  const align = text.align ?? (item.kind === 'text' ? 'start' : 'center');
-  const x = align === 'start' ? padding : align === 'end' ? item.w - padding : item.w / 2;
-  let top =
-    text.valign === 'top'
-      ? padding
-      : text.valign === 'bottom'
-        ? item.h - padding - total
-        : (item.h - total) / 2;
-  return rows
+export function richTextRows({
+  laid,
+  size,
+  anchor: x,
+  align,
+}: ReturnType<typeof labelRows>): string {
+  return laid
     .map((row) => {
-      const y = round(top + row.size);
-      top += row.size * lineHeight;
+      const y = round(row.top + row.size);
       const marker = row.first && row.line.marker ? esc(row.line.marker) : '';
       const heading = row.size !== size;
       const font = heading ? ` font-size="${round(row.size)}" font-weight="700"` : '';

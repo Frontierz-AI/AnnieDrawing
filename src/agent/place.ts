@@ -10,8 +10,8 @@ import {
 } from '../geo/box';
 import { isOverlay } from '../core/mark';
 
-const RELATIONS = ['rightOf', 'leftOf', 'above', 'below', 'inside', 'near'] as const;
-type Relation = (typeof RELATIONS)[number];
+import { PLACE_KEYS } from '../core/item';
+type Relation = (typeof PLACE_KEYS)[number];
 type Direction = 'rightOf' | 'leftOf' | 'above' | 'below';
 type Axis = 'x' | 'y';
 /** Tolerance for "at or beyond" comparisons on stored coordinates. */
@@ -45,7 +45,7 @@ function blocksPlace(item: Item): boolean {
 }
 
 function singleRelation(place: Placement): Relation {
-  const keys = RELATIONS.filter((key) => place[key]);
+  const keys = PLACE_KEYS.filter((key) => place[key]);
   if (keys.length !== 1)
     throw new Error(
       'Placement requires exactly one of rightOf, leftOf, above, below, inside, or near.',

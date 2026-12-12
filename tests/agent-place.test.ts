@@ -993,4 +993,23 @@ describe('agent placement edge cases', () => {
     );
     expect(result.warnings.filter((warning) => warning.code === 'OVERLAPS_EXISTING')).toEqual([]);
   });
+  it('matches individual additions across pages, nesting, insertions and deletions', () => {
+    const additions: Op[] = [
+      { op: 'page.add', page: { id: 'two', name: 'Two' } },
+      { op: 'add', item: { kind: 'rect', id: 'a', text: 'a', x: 10, y: 15 } },
+      { op: 'add', item: { kind: 'group', id: 'g', children: [box('child', 300, 210)] } },
+      { op: 'add', item: { kind: 'rect', id: 'a2', text: 'a2', x: 10, y: 15 }, page: 'two' },
+      { op: 'add', item: box('a3', 725, 0), parent: 'g' },
+      { op: 'add', item: box('inserted', 1300, 0), index: 0 },
+      { op: 'add', item: box('end', 1700, 0) },
+      { op: 'remove', id: 'inserted' },
+      { op: 'add', item: box('end2', 2100, 0) },
+      { op: 'add', item: box('other', 300, 340), page: 'two' },
+    ];
+    const batch = createDoc(),
+      separate = createDoc();
+    for (const op of additions) expect(separate.apply([op], fellow).ok).toBe(true);
+    expect(batch.apply(additions, fellow).ok).toBe(true);
+    expect(batch.toJSON()).toEqual(separate.toJSON());
+  });
 });

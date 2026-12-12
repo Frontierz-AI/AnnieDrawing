@@ -95,10 +95,19 @@ try {
     },
     { url, token },
   );
+  const definitions = (await request('tools/list', {})).result.tools;
+  assert.equal(definitions.length, 6);
+  const read = await request('tools/call', {
+    name: 'board_describe',
+    arguments: { withContext: true },
+  });
+  const { context } = JSON.parse(read.result.content[0].text);
+  assert.deepEqual(context, await page.evaluate(() => window.__anniedrawing[0].context));
   const applied = await request('tools/call', {
     name: 'board_apply',
     arguments: {
       origin: 'agent:smoke',
+      expectedContext: context,
       label: 'Live integration check',
       ops: [
         {
@@ -115,6 +124,11 @@ try {
     },
   });
   assert.equal(JSON.parse(applied.result.content[0].text).ok, true);
+  const stale = await request('tools/call', {
+    name: 'board_apply',
+    arguments: { expectedContext: context, ops: [{ op: 'remove', id: 'i_mcp_live' }] },
+  });
+  assert.equal(JSON.parse(stale.result.content[0].text).errors[0].code, 'STALE_REVISION');
   assert.equal(
     await page.evaluate(() => window.__anniedrawing[0].get('i_mcp_live').text.value),
     'Edited through MCP',

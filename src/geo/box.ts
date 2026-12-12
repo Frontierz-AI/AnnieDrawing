@@ -1,4 +1,5 @@
 import type { Box, Item, Point } from '../core/types';
+import { flattenItems, PageGeometry } from './page';
 import { rotatePoint } from './vec';
 import { routeConnector, type OutlineResolver } from './router';
 import {
@@ -21,17 +22,7 @@ export function lookupItem(lookup: ItemLookup | undefined, id: string): Item | u
         ? flattenItems(lookup).find((i) => i.id === id)
         : lookup?.[id];
 }
-export function flattenItems(items: Item[]): Item[] {
-  const out: Item[] = [];
-  function walk(list: Item[]) {
-    for (const item of list) {
-      out.push(item);
-      if (item.children) walk(item.children);
-    }
-  }
-  walk(items);
-  return out;
-}
+export { flattenItems } from './page';
 export const centerOf = (b: Box): Point => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
 export function boxCorners(box: Box, rotation = 0, origin = centerOf(box)): Point[] {
   const points = [
@@ -94,7 +85,10 @@ export function itemBounds(item: Item, lookup?: ItemLookup, outline?: OutlineRes
     return mark ? markBounds(item, mark.frame, mark.shapes) : { x: item.x, y: item.y, w: 0, h: 0 };
   }
   // A group's marks draw over its content and take no space in it.
-  const content = item.kind === 'group' ? item.children?.filter((c) => !isOverlay(c)) : undefined;
+  const content =
+    item.kind === 'group'
+      ? item.children?.filter((c) => !isOverlay(c) && !(lookupItem(lookup, c.id) ?? c).hidden)
+      : undefined;
   if (content?.length)
     return boundsOf(
       content.map((child) => lookupItem(lookup, child.id) ?? child),
@@ -108,7 +102,7 @@ export function itemBounds(item: Item, lookup?: ItemLookup, outline?: OutlineRes
   return boxFromPoints(boxCorners(box, item.rotation, centerOf(item)));
 }
 export function boundsOf(items: Item[], lookup?: ItemLookup, outline?: OutlineResolver): Box {
-  const map = lookup ?? new Map(flattenItems(items).map((i) => [i.id, i]));
+  const map = lookup ?? PageGeometry.from(items);
   return boxFromPoints(
     items.flatMap((item) => {
       const b = itemBounds(item, map, outline);

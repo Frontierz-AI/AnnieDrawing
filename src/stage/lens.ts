@@ -1,3 +1,4 @@
+import { usableSize, fitZoom } from '../geo/fit';
 import type { Box, LensState, Point, ViewCause, ViewEvent } from '../core/types';
 
 /** Camera values are screen-pixel translation followed by page-space scaling. */
@@ -65,12 +66,9 @@ export class Lens {
   }
   /** Frame `box` between `min` and `max` zoom; an axis that does not fit shows its start. */
   private fitState(box: Box, padding = 96, min = 0.05, max = 1.5): LensState {
-    const usableW = Math.max(120, this.width - Math.min(padding * 2, this.width * 0.3));
-    const usableH = Math.max(120, this.height - Math.min(padding * 2, this.height * 0.35));
-    const zoom = Math.max(
-      min,
-      Math.min(max, usableW / Math.max(1, box.w), usableH / Math.max(1, box.h)),
-    );
+    const viewport = { w: this.width, h: this.height };
+    const { w: usableW, h: usableH } = usableSize(viewport, padding);
+    const zoom = fitZoom(box, viewport, padding, min, max);
     const axis = (size: number, usable: number, start: number, length: number) =>
       length * zoom > usable + 0.5
         ? (size - usable) / 2 - start * zoom

@@ -1,13 +1,7 @@
 import RBush from 'rbush';
 import type { Box, Item, Outline, Point } from '../core/types';
-import {
-  contains,
-  containsPoint,
-  flattenItems,
-  itemBounds,
-  markGeometry,
-  type ItemLookup,
-} from './box';
+import { contains, containsPoint, itemBounds, markGeometry, type ItemLookup } from './box';
+import { PageGeometry } from './page';
 import { isOverlay, markHit } from '../core/mark';
 import { pointInPolygon, rotatePoint, segmentDistance } from './vec';
 import { routeConnector, type OutlineResolver } from './router';
@@ -129,10 +123,14 @@ export class SpatialIndex {
   ) {
     this.set(items);
   }
-  set(items: Item[], outline: OutlineResolver | undefined = this.outline): void {
+  set(
+    items: Item[],
+    outline: OutlineResolver | undefined = this.outline,
+    lookup: Map<string, Item> = PageGeometry.from(items),
+  ): void {
     this.outline = outline;
     this.tree.clear();
-    this.lookup = new Map(flattenItems(items).map((i) => [i.id, i]));
+    this.lookup = lookup;
     const entries: Entry[] = [];
     let order = 0;
     const walk = (list: Item[], parents: Item[]) => {

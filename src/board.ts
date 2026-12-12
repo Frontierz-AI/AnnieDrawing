@@ -3,21 +3,22 @@ import { kindsSince } from './core/catalog';
 import type { KindCatalogSnapshot } from './core/catalog';
 import { CARD_CORNER, clone, sizeOf } from './core/defaults';
 import { itemId, mediaId } from './core/ids';
-import { LIMITS, VISION_PNG } from './core/schema';
-import { createDoc } from './core/doc';
+import { updateSnapshot } from './core/documentIndex';
+import { createModel } from './core/doc';
+import { locked, prepareBoardOp } from './input/prepare';
 import type { LinkPreview } from './core/links';
 import { lockedItems } from './core/locks';
 import { isOverlay } from './core/mark';
 import { clipboardText } from './core/clipboard';
-import { applyDraft, copyItems, detachMissingEndpoints, translateItem } from './core/item';
+import { sameIds, applyDraft, copyItems, detachMissingEndpoints, translateItem } from './core/item';
 import type {
   AgentLayout,
   AgentPresenceOptions,
   AnnieDoc,
-  ApplyIssue,
   ApplyOptions,
   ApplyResult,
   Box,
+  BoardContext,
   BoardPointer,
   ChangeEvent,
   ChangeLog,
@@ -37,6 +38,9 @@ import type {
   ViewEvent,
 } from './core/types';
 import { Stage } from './stage/stage';
+import { visualBounds } from './geo/visual';
+import { union, usableSize } from './geo/fit';
+import { hiddenIds, PageGeometry } from './geo/page';
 import { chartIds } from './geo/trunk';
 import {
   SpatialIndex,
@@ -47,8 +51,6 @@ import {
   simplifyStroke,
 } from './geo/index';
 import { getKinds, type KindDef } from './kinds/index';
-import { exportSVG } from './porter/svg';
-import { exportRaster } from './porter/png';
 import { ANNIE_MIME, exportJSON } from './porter/json';
 import { mountUI, type UiOptions } from './ui/index';
 export type { UiOptions, UiExportFormat } from './ui/index';
@@ -205,15 +207,27 @@ export class Board {
     this.agentName = options.agentName?.trim() || undefined;
     this.agentReveal = options.agentReveal ?? 'fit';
     this.revealMinZoom = Math.min(1, options.agentRevealMinZoom ?? 0.6);
-    this.model = createDoc(options.doc, {
-      readonly: this.readonly,
-      allowedImageOrigins: options.allowedImageOrigins,
-      kinds: [...getKinds(), ...(options.kinds ?? [])],
-      sanitizeHTML: options.sanitizeHTML,
-      agentHistory: options.agentHistory,
-      agentLayout: options.agentLayout,
-      agentPlaceGap: options.agentPlaceGap,
-    });
+    this.model = createModel(
+      options.doc,
+      {
+        readonly: this.readonly,
+        allowedImageOrigins: options.allowedImageOrigins,
+        kinds: [...getKinds(), ...(options.kinds ?? [])],
+        sanitizeHTML: options.sanitizeHTML,
+        agentHistory: options.agentHistory,
+        agentLayout: options.agentLayout,
+        agentPlaceGap: options.agentPlaceGap,
+      },
+      {
+        page: () => this.pageId,
+        refresh: (changes) => {
+          this.document = changes
+            ? updateSnapshot(this.document, changes)
+            : this.model.toJSON({ compact: false });
+        },
+        prepare: (op, origin) => prepareBoardOp(this, this.editor, op, origin),
+      },
+    );
     this.document = this.model.toJSON({ compact: false });
     this.pageId = this.document.pages[0].id;
     this.themeValue = options.theme ?? 'light';
@@ -232,8 +246,12 @@ export class Board {
     this.stage.root.dataset.adBoard = '';
     this.cleanup.push(
       this.model.on('change', (event) => {
-        this.document = this.model.toJSON({ compact: false });
-        if (!this.document.pages.some((page) => page.id === this.pageId))
+        const reset = event.revision === 0;
+        if (reset) {
+          this.cancel();
+          this.pendingReveal = this.revealed = undefined;
+        }
+        if (reset || !this.document.pages.some((page) => page.id === this.pageId))
           this.pageId = this.document.pages[0].id;
         this.refreshGeometry();
         // Some engines fire no blur when a remote edit removes the item being edited.
@@ -247,8 +265,11 @@ export class Board {
             this.isLocked(this.editor.closest<HTMLElement>('[data-ad-id]')?.dataset.adId ?? ''))
         )
           this.cancel();
-        this.select(this.selection.filter((id) => !!this.get(id)));
-        this.schedule();
+        this.select(reset ? [] : this.selection);
+        if (reset) {
+          this.render();
+          this.view.fit();
+        } else this.schedule();
         this.emit('change', event);
       }),
     );
@@ -395,6 +416,13 @@ export class Board {
   get canRedo() {
     return this.model.canRedo;
   }
+  get context(): BoardContext {
+    return this.model.context;
+  }
+  /** Page navigation metadata without copying the drawing. */
+  get pages() {
+    return this.document.pages.map(({ id, name }) => ({ id, name }));
+  }
   get revision() {
     return this.model.revision;
   }
@@ -402,7 +430,10 @@ export class Board {
     return this.model.changesSince(since, options);
   }
   get items() {
-    return flattenItems(this.pageItems());
+    return flattenItems(clone(this.pageItems()));
+  }
+  private get pageEntries() {
+    return [...this.geometryLookup.values()];
   }
   get view() {
     return this.camera('api');
@@ -421,7 +452,7 @@ export class Board {
       }) as T;
     return {
       fit(ids?: string[]) {
-        lens.fit(board.boundsOf(ids), 96, cause);
+        lens.fit(board.frameBounds(ids), 96, cause);
       },
       flyTo(box: Box) {
         lens.flyTo(box, cause);
@@ -480,7 +511,7 @@ export class Board {
       const ids =
         options.scope === 'selection'
           ? new Set(this.selection)
-          : new Set(this.items.filter((i) => !i.hidden && this.visible(i)).map((i) => i.id));
+          : new Set(this.pageEntries.filter((i) => this.visible(i)).map((i) => i.id));
       const filter = (items: Item[]): Item[] =>
         items.flatMap((item) => (ids.has(item.id) ? [item] : filter(item.children ?? [])));
       for (const page of doc.pages) page.items = filter(page.items);
@@ -510,7 +541,7 @@ export class Board {
       created: [],
       updated: [],
       removed: [],
-      errors: [{ index, code: 'LOCKED', message: 'Unlock the selection before editing it.' }],
+      errors: [{ index, ...locked }],
       warnings: [],
     };
   }
@@ -524,9 +555,7 @@ export class Board {
       selection: options.selection ?? this.selection,
       ...(options.scope === 'viewport'
         ? {
-            ids: this.items
-              .filter((item) => !item.hidden && this.visible(item))
-              .map((item) => item.id),
+            ids: this.pageEntries.filter((item) => this.visible(item)).map((item) => item.id),
           }
         : {}),
     });
@@ -536,108 +565,29 @@ export class Board {
     return kindsSince(since);
   }
   boundsOf(ids?: string[]): Box {
+    return geometryBounds(this.visibleSelection(ids), this.geometryLookup, this.outline);
+  }
+  private visibleSelection(ids?: string[]) {
     const idsSet = ids ? new Set(ids) : undefined;
-    const visible = this.spatial.search({ x: -1e7, y: -1e7, w: 2e7, h: 2e7 });
-    const selection = idsSet
-      ? visible.filter((item) => idsSet.has(item.id))
-      : visible.filter((item) => !isOverlay(item));
-    return geometryBounds(selection, this.geometryLookup, this.outline);
+    return this.pageEntries.filter(
+      (item) =>
+        !this.hiddenGeometry.has(item.id) && (idsSet ? idsSet.has(item.id) : !isOverlay(item)),
+    );
+  }
+  private frameBounds(ids?: string[]) {
+    const selection = this.visibleSelection(ids);
+    return selection.length
+      ? union(selection.map((item) => visualBounds(item, this.geometryLookup, this.outline)))
+      : { x: 0, y: 0, w: 0, h: 0 };
   }
   apply(ops: Op[], options: ApplyOptions = {}): ApplyResult {
-    const lockedOp = (op: Op) => {
-      if (!op || typeof op !== 'object') return false;
-      if (op.op === 'set' && op.patch?.locked === false && Object.keys(op.patch).length === 1)
-        return false;
-      return (
-        (['set', 'remove', 'order', 'reparent'].includes(op.op) &&
-          'id' in op &&
-          this.isLocked(op.id)) ||
-        ((op.op === 'add' || op.op === 'reparent') && !!op.parent && this.isLocked(op.parent))
-      );
-    };
     const origin = options.origin ?? 'api';
-    let batch = Array.isArray(ops) ? ops : ops;
-    const lockSkipped: ApplyIssue[] = [];
-    if (origin === 'user' && Array.isArray(ops)) {
-      const blocked = ops.flatMap((op, index) => (lockedOp(op) ? [index] : []));
-      if (blocked.length && !options.lenient) return this.lockedResult(blocked[0]);
-      if (blocked.length && options.lenient) {
-        lockSkipped.push(
-          ...blocked.map((index) => ({
-            index,
-            code: 'LOCKED',
-            message: 'Unlock the selection before editing it.',
-          })),
-        );
-        batch = ops.filter((_, index) => !blocked.includes(index));
-        if (!batch.length)
-          return {
-            ok: false,
-            created: [],
-            updated: [],
-            removed: [],
-            errors: [],
-            warnings: [],
-            skipped: lockSkipped,
-          };
-      }
-    }
-    const prepare = (op: Op): Op => {
-      if (!op || typeof op !== 'object') return op;
-      if (op.op === 'add' && op.item) {
-        let item = op.item;
-        if (origin.startsWith('agent:') && item.kind === 'text' && item.autoWidth === undefined)
-          item = { ...item, autoWidth: true };
-        const label = typeof item.text === 'string' ? { value: item.text } : item.text;
-        if (
-          item.kind === 'text' &&
-          item.autoWidth &&
-          typeof label?.value === 'string' &&
-          label.value.length <= LIMITS.maxTextLength
-        )
-          item = { ...item, ...measureText(this.host.ownerDocument, label) };
-        return { ...op, item, ...(!op.page && !op.parent ? { page: this.pageId } : {}) };
-      }
-      if (op.op === 'set' && op.patch) {
-        const item = this.get(op.id);
-        if (
-          item?.kind === 'text' &&
-          (op.patch.autoWidth ?? item.autoWidth ?? origin.startsWith('agent:')) &&
-          (op.patch.text || op.patch.autoWidth)
-        ) {
-          const patch = op.patch.text;
-          const text = { ...item.text, ...(typeof patch === 'string' ? { value: patch } : patch) };
-          if (typeof text.value === 'string' && text.value.length <= LIMITS.maxTextLength)
-            return {
-              ...op,
-              patch: {
-                ...op.patch,
-                ...measureText(this.host.ownerDocument, text as { value: string }),
-              },
-            };
-        }
-      }
-      return op;
-    };
-    const sent = Array.isArray(batch) ? batch.map(prepare) : batch;
     const lens = this.stage.lens;
-    const result = this.model.apply(sent, {
-      origin: 'api',
+    const result = this.model.apply(ops, {
       // The agent layout sizes diagrams for what this board shows.
       ...(origin.startsWith('agent:') ? { viewport: { w: lens.width, h: lens.height } } : {}),
       ...options,
     });
-    if (lockSkipped.length && Array.isArray(ops)) {
-      const blocked = new Set(lockSkipped.map((issue) => issue.index));
-      const kept = ops.map((_, index) => index).filter((index) => !blocked.has(index));
-      const remap = (issues?: ApplyIssue[]) =>
-        issues?.map((issue) => ({ ...issue, index: kept[issue.index] ?? issue.index }));
-      result.errors = remap(result.errors) ?? result.errors;
-      result.warnings = remap(result.warnings) ?? result.warnings;
-      result.skipped = [...lockSkipped, ...(remap(result.skipped) ?? [])].sort(
-        (a, b) => a.index - b.index,
-      );
-    }
     if (result.ok && !options.dryRun) {
       const agent = origin.startsWith('agent:');
       const reveal = options.reveal ?? (agent ? this.agentReveal : 'none');
@@ -656,7 +606,11 @@ export class Board {
       // not create.
       const chart =
         agent && reveal === 'created'
-          ? chartIds(this.items, [...result.created, ...(result.moved ?? []), ...result.updated])
+          ? chartIds(this.pageEntries, [
+              ...result.created,
+              ...(result.moved ?? []),
+              ...result.updated,
+            ])
           : [];
       if (chart.length) this.queueReveal([...chart, ...result.created], false, true);
       else if (reveal !== 'none' && result.created.length)
@@ -685,13 +639,13 @@ export class Board {
       onPage = ids.flatMap((id) => this.geometryLookup.get(id) ?? []);
     if (!onPage.length) return;
     // The last batch alone can crop earlier work; frame everything on this page.
-    if (fit) return lens.fit(this.boundsOf(), 96, 'agent');
+    if (fit) return lens.fit(this.frameBounds(), 96, 'agent');
     if (chart) return this.revealChart(onPage);
     const view = lens.viewport();
     if (
       lens.zoom <= 1 &&
       onPage.every((item) => {
-        const box = itemBounds(item, this.geometryLookup, this.outline);
+        const box = visualBounds(item, this.geometryLookup, this.outline);
         return (
           box.x >= view.x &&
           box.y >= view.y &&
@@ -705,7 +659,7 @@ export class Board {
     for (const item of onPage)
       for (const end of [item.from, item.to])
         if (end && 'item' in end && this.geometryLookup.has(end.item)) near.add(end.item);
-    lens.flyTo(this.boundsOf([...near]), 'agent', [this.revealMinZoom, 1]);
+    lens.flyTo(this.frameBounds([...near]), 'agent', [this.revealMinZoom, 1]);
   }
   /**
    * An organization chart is laid out for the viewport, so it is framed whole, below the reveal's
@@ -716,10 +670,11 @@ export class Board {
       view = lens.viewport(),
       zoom = lens.zoom;
     // The same margins a fit keeps, so boxes under edge controls count as out of view.
-    const mx = Math.min(96, (view.w * zoom * 0.3) / 2) / zoom,
-      my = Math.min(96, (view.h * zoom * 0.35) / 2) / zoom;
+    const usable = usableSize({ w: view.w * zoom, h: view.h * zoom });
+    const mx = (view.w - usable.w / zoom) / 2,
+      my = (view.h - usable.h / zoom) / 2;
     const inside = items.every((item) => {
-      const box = itemBounds(item, this.geometryLookup, this.outline);
+      const box = visualBounds(item, this.geometryLookup, this.outline);
       return (
         box.x >= view.x + mx &&
         box.y >= view.y + my &&
@@ -728,7 +683,7 @@ export class Board {
       );
     });
     if (zoom <= 1 && inside) return;
-    lens.flyTo(this.boundsOf(items.map((item) => item.id)), 'agent', [0.05, 1]);
+    lens.flyTo(this.frameBounds(items.map((item) => item.id)), 'agent', [0.05, 1]);
   }
   undo(options?: { origin?: string }) {
     this.cancel();
@@ -739,30 +694,14 @@ export class Board {
     return this.model.redo();
   }
   load(doc: AnnieDoc) {
-    this.cancel();
-    this.pendingReveal = undefined;
     this.model.load(doc);
-    this.document = this.model.toJSON({ compact: false });
-    this.pageId = this.document.pages[0].id;
-    this.refreshGeometry();
-    this.select([]);
-    this.render();
-    this.view.fit();
   }
   clear() {
-    this.cancel();
-    this.pendingReveal = undefined;
     this.model.clear();
-    this.document = this.model.toJSON({ compact: false });
-    this.pageId = this.document.pages[0].id;
-    this.refreshGeometry();
-    this.select([]);
-    this.render();
-    this.view.fit();
   }
   select(ids: string[]) {
     const next = [...new Set(ids)].filter((id) => !!this.get(id));
-    if (next.join(',') === this.selectionSignal.value.join(',')) return;
+    if (sameIds(next, this.selectionSignal.value)) return;
     this.selectionSignal.value = next;
     this.stage.setSelection(next);
     this.emit('select', next);
@@ -815,33 +754,15 @@ export class Board {
       return exportJSON(doc);
     }
     const items = doc.pages.flatMap((page) => page.items).map((item) => this.get(item.id) ?? item);
-    let source = this.document;
-    // A rasterised SVG loads no external resources, so remote pictures travel as data URLs.
-    if (
-      (format !== 'svg' || options.embedImages) &&
-      flattenItems(items).some((item) =>
-        /^https?:/i.test(source.media[item.media ?? '']?.src ?? ''),
-      )
-    ) {
-      const { inlineMedia } = await import('./porter/inline');
-      source = { ...source, media: await inlineMedia(source.media, items, options.onWarning) };
-    }
-    const svg = exportSVG(source, items, {
+    const source = this.document;
+    const settings = {
       ...options,
       theme: this.stage.resolvedTheme,
       kinds: [...this.stage.kinds.values()],
       ...(options.scope === 'viewport' ? { bounds: this.stage.lens.viewport(), padding: 0 } : {}),
-    });
-    if (format === 'svg') return svg;
-    const vision = format === 'png' && options.labels === true;
-    return exportRaster(svg, {
-      format,
-      scale: options.scale ?? 2,
-      maxSide: options.maxSide,
-      maxBytes: options.maxBytes ?? (vision ? VISION_PNG.maxBytes : undefined),
-      quality: options.quality,
-      colors: options.colors ?? (vision ? VISION_PNG.colors : undefined),
-    });
+    };
+    const { exportDrawing } = await import('./porter/drawing');
+    return exportDrawing(source, items, format, settings);
   }
   destroy() {
     if (this.destroyed) return;
@@ -1069,7 +990,7 @@ export class Board {
   private pasteHost(): PasteHost {
     return {
       pageId: this.pageId,
-      items: this.items,
+      items: this.pageEntries,
       destroyed: this.destroyed,
       unfurl: this.unfurl,
       view: this.view,
@@ -1127,6 +1048,7 @@ export class Board {
       if (table) {
         text!.textContent = before;
         text!.style.pointerEvents = '';
+        this.stage.invalidate(id);
         if (save && value !== before)
           this.apply([{ op: 'set', id, patch: { cells: { [cellKey]: value } } }], {
             origin: 'user',
@@ -1238,7 +1160,7 @@ export class Board {
   private visible(item: Item) {
     if (this.hiddenGeometry.has(item.id)) return false;
     const viewport = this.stage.lens.viewport(),
-      box = itemBounds(item, this.geometryLookup, this.outline);
+      box = visualBounds(item, this.geometryLookup, this.outline);
     return (
       box.x + box.w >= viewport.x &&
       box.y + box.h >= viewport.y &&
@@ -1294,18 +1216,10 @@ export class Board {
   /** Hit-testing uses committed geometry; drafts do not update this index. */
   private refreshGeometry() {
     const items = this.pageItems();
-    this.geometryLookup = new Map(flattenItems(items).map((item) => [item.id, item]));
+    this.geometryLookup = PageGeometry.from(items);
     this.lockedGeometry = lockedItems(this.document.pages.flatMap((page) => page.items));
-    this.hiddenGeometry.clear();
-    const walk = (nodes: Item[], hidden = false) => {
-      for (const item of nodes) {
-        const inherited = hidden || !!item.hidden;
-        if (inherited) this.hiddenGeometry.add(item.id);
-        if (item.children) walk(item.children, inherited);
-      }
-    };
-    walk(items);
-    this.spatial.set(items, this.outline);
+    this.hiddenGeometry = hiddenIds(this.geometryLookup.values());
+    this.spatial.set(items, this.outline, this.geometryLookup);
   }
   private hit(point: Point, includeLocked = false): Item | undefined {
     const item = this.spatial.pick(point, {
@@ -1899,7 +1813,9 @@ export class Board {
           drag.alt
             ? result.created.filter(
                 (id) =>
-                  !this.items.some((p) => flattenItems(p.children ?? []).some((c) => c.id === id)),
+                  !this.pageEntries.some((p) =>
+                    flattenItems(p.children ?? []).some((c) => c.id === id),
+                  ),
               )
             : [result.created[0]],
         );
@@ -2029,7 +1945,7 @@ export class Board {
       e.preventDefault();
       const item = this.selection.length === 1 ? this.get(this.selection[0]) : undefined;
       if (item) {
-        const box = itemBounds(item, this.geometryLookup, this.outline);
+        const box = visualBounds(item, this.geometryLookup, this.outline);
         const screen = this.stage.lens.toScreen({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
         this.host.dispatchEvent(
           new CustomEvent('ad-context', { detail: { ...screen, id: item.id } }),
@@ -2053,8 +1969,11 @@ export class Board {
     if (mod && key === 'a') {
       e.preventDefault();
       this.select(
-        this.items
-          .filter((i) => !i.hidden && !i.locked && !this.stage.isPending(i.id))
+        this.pageEntries
+          .filter(
+            (i) =>
+              !this.hiddenGeometry.has(i.id) && !this.isLocked(i.id) && !this.stage.isPending(i.id),
+          )
           .map((i) => i.id),
       );
       return;

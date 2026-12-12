@@ -2,7 +2,9 @@ import * as v from 'valibot';
 import { DescribeSchema, OpsSchema, QuerySchema, VISION_PNG } from '../core/schema';
 
 const scope = v.optional(v.picklist(['doc', 'page', 'selection', 'viewport']));
-const ReadSchema = v.object({ scope });
+const withContext = v.optional(v.boolean());
+const revision = v.pipe(v.number(), v.integer(), v.minValue(0));
+const ReadSchema = v.object({ scope, withContext });
 const ApplySchema = v.object({
   ops: OpsSchema,
   origin: v.optional(v.string()),
@@ -17,7 +19,8 @@ const ApplySchema = v.object({
     ]),
   ),
   dryRun: v.optional(v.boolean()),
-  expectedRevision: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+  expectedRevision: v.optional(revision),
+  expectedContext: v.optional(v.object({ sessionId: v.string(), pageId: v.string(), revision })),
   agentName: v.optional(v.string()),
   reveal: v.optional(v.picklist(['none', 'fit', 'created'])),
   presentation: v.optional(
@@ -43,9 +46,9 @@ const SnapshotSchema = v.object({
 });
 const FitSchema = v.object({ ids: v.optional(v.array(v.string())) });
 export const toolSchemas = {
-  board_describe: DescribeSchema,
+  board_describe: v.object({ ...DescribeSchema.entries, withContext }),
   board_read: ReadSchema,
-  board_query: QuerySchema,
+  board_query: v.object({ ...QuerySchema.entries, withContext }),
   board_apply: ApplySchema,
   board_snapshot: SnapshotSchema,
   board_view_fit: FitSchema,
