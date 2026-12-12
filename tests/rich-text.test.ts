@@ -201,9 +201,9 @@ describe('md SVG export', () => {
     // Start-aligned list items: the marker at the padding, the content one hanging indent further.
     expect(svg).toMatch(/<tspan x="12" y="[\d.]+">•<\/tspan><tspan x="36" y="[\d.]+">First /);
     // What a reader sees: the text between tags, without the `<title>` elements.
-    const visible = [...svg.matchAll(/<(\/?)([\w:-]+)[^<>]*>([^<>]*)/g)]
-      .filter(([, closing, tag]) => closing || tag !== 'title')
-      .map((piece) => piece[3])
+    const visible = [...svg.matchAll(/<([^<>]+)>([^<>]*)/g)]
+      .filter(([, tag]) => tag !== 'title')
+      .map(([, , text]) => text)
       .join('');
     expect(visible).not.toContain('**');
     expect(visible).not.toContain('# ');

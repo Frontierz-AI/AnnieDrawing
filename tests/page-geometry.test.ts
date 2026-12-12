@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { connectorLabel, createDoc, routeConnector, routePage, type Item } from '../src/core';
 import { exportSVG } from '../src/porter';
+import { svgItems } from './helpers/svg';
 
 function flow() {
   const d = createDoc();
@@ -20,11 +21,7 @@ it('isolates routes, bounds and labels per page even when exporting the whole do
   const first = { page: 'p_main' };
   const select = { ...first, kind: 'connector', within: { x: 175, y: 40, w: 350, h: 30 } };
   const before = d.describe({ ...first, freeSpace: true });
-  const exportLine = () => {
-    const svg = exportSVG(d.toJSON({ compact: false }), d.query());
-    const start = svg.indexOf('<g data-ad-id="ab"');
-    return svg.slice(start, svg.indexOf('</g>', start));
-  };
+  const exportLine = () => svgItems(exportSVG(d.toJSON({ compact: false }), d.query())).get('ab');
   const svg = exportLine();
   expect(svg).toContain('Send');
   expect(d.query(select)).toHaveLength(1);
