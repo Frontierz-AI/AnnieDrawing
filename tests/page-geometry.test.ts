@@ -20,8 +20,11 @@ it('isolates routes, bounds and labels per page even when exporting the whole do
   const first = { page: 'p_main' };
   const select = { ...first, kind: 'connector', within: { x: 175, y: 40, w: 350, h: 30 } };
   const before = d.describe({ ...first, freeSpace: true });
-  const exportLine = () =>
-    exportSVG(d.toJSON({ compact: false }), d.query()).match(/<g data-ad-id="ab".*?<\/g>/s)?.[0];
+  const exportLine = () => {
+    const svg = exportSVG(d.toJSON({ compact: false }), d.query());
+    const start = svg.indexOf('<g data-ad-id="ab"');
+    return svg.slice(start, svg.indexOf('</g>', start));
+  };
   const svg = exportLine();
   expect(svg).toContain('Send');
   expect(d.query(select)).toHaveLength(1);
