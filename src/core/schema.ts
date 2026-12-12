@@ -133,6 +133,7 @@ const TextInputSchema = v.union([text, TextSchema]);
 /** An item sent to `apply`. Same as `ItemSchema`, except `text` may be a plain string. */
 export const NewItemSchema = itemSchema(TextInputSchema);
 export const PatchSchema = v.looseObject({
+  children: v.optional(v.array(NewItemSchema)),
   x: v.optional(coordinate),
   y: v.optional(coordinate),
   w: v.optional(dimension),
@@ -256,11 +257,51 @@ export const DescribeSchema = v.object({
   page: v.optional(id),
   since: v.optional(v.pipe(v.number(), v.finite())),
 });
-export function schemaError(schema: v.GenericSchema, value: unknown): string | undefined {
+export function assertSafeJSON(value: unknown, depth = 0, seen = new Set<unknown>()): void {
+  if (depth > LIMITS.maxJsonDepth)
+    throw new Error(`Document data exceeds maximum nesting depth ${LIMITS.maxJsonDepth}.`);
+  if (
+    value === undefined ||
+    value === null ||
+    typeof value === 'boolean' ||
+    typeof value === 'string'
+  )
+    return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('All numbers must be finite.');
+    return;
+  }
+  if (typeof value !== 'object') throw new Error('Document values must be plain JSON data.');
+  if (seen.has(value)) throw new Error('Circular document data is not supported.');
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null)
+    throw new Error('Document values must be plain JSON objects.');
+  seen.add(value);
+  for (const [key, child] of Object.entries(value)) {
+    if (['__proto__', 'prototype', 'constructor'].includes(key))
+      throw new Error(`Unsafe property ${key}.`);
+    assertSafeJSON(child, depth + 1, seen);
+  }
+  seen.delete(value);
+}
+
+export function issueMessage(issues: v.BaseIssue<unknown>[], prefix = ''): string {
+  return issues
+    .map((issue) => {
+      let path = prefix;
+      for (const part of issue.path ?? [])
+        path +=
+          part.type === 'array' ? `[${String(part.key)}]` : `${path ? '.' : ''}${String(part.key)}`;
+      return `${path || 'value'}: ${issue.message}`;
+    })
+    .join('; ');
+}
+
+export function schemaError(
+  schema: v.GenericSchema,
+  value: unknown,
+  prefix = '',
+): string | undefined {
   const result = v.safeParse(schema, value);
-  return result.success
-    ? undefined
-    : result.issues
-        .map((issue) => `${issue.path?.map((p) => p.key).join('.') ?? 'value'}: ${issue.message}`)
-        .join('; ');
+  return result.success ? undefined : issueMessage(result.issues, prefix);
 }

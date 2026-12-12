@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0
+
+This release keeps document format 2 and kind catalog 5.
+
+- Agent label corrections can wrap at the original width or make room downstream. Remaining overlaps name both items. Organization charts treat generated and supplied IDs alike and respond to new reporting lines between existing boxes.
+- `board.context` and `doc.context` capture session, default page and revision. Pass `expectedContext` to guard a batch. `board_describe`, `board_read` and `board_query` accept `withContext: true`. The MCP example advertises the tools available in each mode.
+- Browser edits protect open text and table cells. User edits respect locked groups through both `parent` and `place.inside`. Validation errors identify the operation and offending field.
+- Delta descriptions report stacking and parent changes, count omitted removals and find free space using the whole visible page.
+- Drawing, picking and export reuse page geometry. Hidden descendants and other pages no longer contribute obstacles. Automatic framing and image exports include connector labels and line decorations. `boundsOf` keeps returning geometric bounds.
+- Simple field edits copy the affected paths in the document. `board.pages` exposes page names and IDs for navigation. Drawing and raster exporters load on demand. Offline hosts should precache their generated chunks.
+- Updated existing runtime, development and MCP dependencies. Node 22.12 remains the supported minimum.
+
 ## 0.9.1
 
 Four fixes to organization charts, found by a host in real calls on 0.9.0. The document format stays version 2 and the kind catalog stays 5. Pages without `trunk: true` connectors lay out, route, and reveal as in 0.9.0.

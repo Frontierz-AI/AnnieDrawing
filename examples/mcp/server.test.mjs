@@ -85,13 +85,26 @@ test('stdio MCP negotiates, validates atomic edits and returns a readable docume
   assert.equal(started.result.protocolVersion, '2025-06-18');
   assert.deepEqual(started.result.serverInfo, { name: 'anniedrawing-mcp', version: '0.1.0' });
   const tools = (await c.request('tools/list')).result.tools;
-  assert.equal(tools.length, 6);
+  assert.deepEqual(
+    tools.map(({ name }) => name),
+    ['board_describe', 'board_read', 'board_query', 'board_apply'],
+  );
   assert(tools.every((tool) => tool.name && tool.inputSchema?.type === 'object'));
   assert.equal((await c.request('tools/call', { name: 'missing' })).error.code, -32602);
+  const { context, result: initial } = resultJSON(
+    await c.request('tools/call', {
+      name: 'board_read',
+      arguments: { withContext: true },
+    }),
+  );
+  assert.equal(context.pageId, initial.pages[0].id);
+  assert.equal(context.revision, 0);
+  assert(context.sessionId);
   const applied = resultJSON(
     await c.request('tools/call', {
       name: 'board_apply',
       arguments: {
+        expectedContext: context,
         ops: [
           {
             op: 'add',

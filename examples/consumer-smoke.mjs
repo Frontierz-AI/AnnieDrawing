@@ -33,20 +33,23 @@ try {
   await writeFile(
     join(directory, 'consumer.ts'),
     `
-    import { createBoard, defineKind, registerKind, kindsSince, type Op } from 'anniedrawing';
+    import { createBoard, defineKind, registerKind, kindsSince, type BoardContext, type Op } from 'anniedrawing';
     import { createDoc, CATALOG_VERSION, LIMITS } from 'anniedrawing/core';
     import { runTool, toolDefs } from 'anniedrawing/agent';
     const ops: Op[] = [
       {op:'page.add',page:{id:'p_consumer',name:'Consumer'}},
       {op:'add',page:'p_consumer',item:{kind:'rect'}},
     ];
-    createDoc().apply(ops);
+    const doc = createDoc();
+    const expectedContext: BoardContext = doc.context;
+    doc.apply(ops, {expectedContext});
     void LIMITS.maxHistory;
     void CATALOG_VERSION;
     void kindsSince().kinds;
     void registerKind(defineKind({ kind: 'consumer-badge' }));
     const board = createBoard(document.createElement('div'));
-    board.apply(ops);
+    board.apply(ops, {expectedContext: board.context});
+    void board.pages.map(page => page.name);
     board.setPage('p_consumer');
     const currentPage: string = board.pageId;
     void board.read('page').pages;
@@ -100,8 +103,12 @@ try {
     import { toolDefs, runTool } from 'anniedrawing/agent';
     import { effect } from '@preact/signals-core';
     const doc = createDoc();
-    const result = await runTool(doc, 'board_apply', {ops:[{op:'page.add',page:{id:'p_consumer',name:'Consumer'}},{op:'add',page:'p_consumer',item:{id:'i_consumer',kind:'note',text:{value:'Installed from tarball'}}}]});
+    const {context} = await runTool(doc, 'board_describe', {withContext:true});
+    assert.deepEqual(context,doc.context);
+    const result = await runTool(doc, 'board_apply', {expectedContext:context,ops:[{op:'page.add',page:{id:'p_consumer',name:'Consumer'}},{op:'add',page:'p_consumer',item:{id:'i_consumer',kind:'note',text:{value:'Installed from tarball'}}}]});
     assert.equal(result.ok,true);
+    const stale = await runTool(doc, 'board_apply', {expectedContext:context,ops:[{op:'remove',id:'i_consumer'}]});
+    assert.equal(stale.errors[0].code,'STALE_REVISION');
     assert.equal(doc.toJSON().version,2);
     assert.equal(doc.toJSON().pages.find(page=>page.id==='p_consumer').items[0].id,'i_consumer');
     assert.equal('sheets' in doc.toJSON(),false);

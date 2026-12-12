@@ -1,14 +1,8 @@
 import type { Box, Item, Op, Page, Point } from './types';
-import { clone } from './defaults';
-import { textFontSize } from './textFit';
-import {
-  layoutRichText,
-  parseRichText,
-  richLineWidth,
-  visibleText,
-  type TextLine,
-} from './richText';
 import { rotatePoint, segmentDistance } from '../geo/vec';
+import { clone } from './defaults';
+import { labelRows, PAINT_ADVANCE } from './textFit';
+import { richLineWidth, visibleText } from './richText';
 
 export const MARK_TYPES = ['highlight', 'underline', 'circle', 'box'] as const;
 export type MarkType = (typeof MARK_TYPES)[number];
@@ -40,8 +34,6 @@ export interface MarkShape {
 /** A whole-item highlight is a band this wide, this far outside the item, so the item keeps its fill. */
 export const MARK_HALO = { width: 8, gap: 6 };
 
-/** Glyph advance the SVG exporter wraps with (`textMarkup` in `src/porter/svg.ts`). */
-const ADVANCE = 0.53;
 const blank = (char?: string) => !!char && /\s/.test(char);
 
 /** Row and column of each source character in rows from `wrapPlainText`; collapsed whitespace has none. */
@@ -76,22 +68,9 @@ export function markRects(mark: Item, target: Item, frame: Box): Box[] {
       : -1;
   if (!text || start < 0 || ['group', 'line', 'path', 'connector'].includes(target.kind))
     return whole;
-  const kind = target.kind,
-    size = textFontSize(text),
-    pad = kind === 'text' ? 0 : kind === 'note' ? 20 : 12,
-    width = target.w * (kind === 'diamond' ? 0.6 : kind === 'ellipse' ? 0.75 : 1) - pad * 2,
-    align = text.align ?? (kind === 'text' ? 'start' : 'center'),
-    anchor = align === 'start' ? pad : align === 'end' ? target.w - pad : target.w / 2,
-    left = (w: number) => anchor - (align === 'start' ? 0 : align === 'end' ? w : w / 2),
-    md = text.format === 'md',
-    lineHeight = md && kind === 'note' ? 1.5 : 1.35;
-  const rows: { top: number; h: number }[] = [];
+  const { size, align, anchor, parsed, laid } = labelRows(target, text);
+  const left = (w: number) => anchor - (align === 'start' ? 0 : align === 'end' ? w : w / 2);
   const chars: { r: number; x: number; w: number }[] = [];
-  // Plain text wraps line by line exactly as `wrapPlainText` wraps the whole value.
-  const parsed = md
-      ? parseRichText(text.value)
-      : text.value.split('\n').map((line): TextLine => ({ kind: 'p', runs: [{ text: line }] })),
-    laid = layoutRichText(parsed, width, size, ADVANCE);
   let offset = 0,
     next = 0;
   for (const line of parsed) {
@@ -100,13 +79,12 @@ export function markRects(mark: Item, target: Item, frame: Box): Box[] {
       first = next,
       texts: string[] = [];
     for (; laid[next]?.line === line; next++) {
-      rows.push({ top: 0, h: laid[next].size * lineHeight });
       texts.push(laid[next].runs.map((run) => run.text).join(''));
     }
     const indent = laid[first]?.indent ?? 0,
       glyph = source.length
-        ? (richLineWidth(line, size, ADVANCE) - indent) / source.length
-        : size * ADVANCE,
+        ? (richLineWidth(line, size, PAINT_ADVANCE) - indent) / source.length
+        : size * PAINT_ADVANCE,
       // Centered and end-aligned rows lead with "marker "; start-aligned ones hang the marker.
       lead = align !== 'start' ? prefix : 0,
       starts = texts.map((row, k) =>
@@ -130,23 +108,12 @@ export function markRects(mark: Item, target: Item, frame: Box): Box[] {
     });
     offset += prefix + source.length + 1;
   }
-  const total = rows.reduce((sum, row) => sum + row.h, 0);
-  let top =
-    text.valign === 'top'
-      ? pad
-      : text.valign === 'bottom'
-        ? target.h - pad - total
-        : (target.h - total) / 2;
-  for (const row of rows) {
-    row.top = top;
-    top += row.h;
-  }
   const boxes = new Map<number, Box>();
   for (let i = start; i < start + mark.match!.length; i++) {
     const at = chars[i];
     if (!at) continue;
     const box = boxes.get(at.r);
-    if (!box) boxes.set(at.r, { x: at.x, y: rows[at.r].top, w: at.w, h: rows[at.r].h });
+    if (!box) boxes.set(at.r, { x: at.x, y: laid[at.r].top, w: at.w, h: laid[at.r].h });
     else {
       const right = Math.max(box.x + box.w, at.x + at.w);
       box.x = Math.min(box.x, at.x);

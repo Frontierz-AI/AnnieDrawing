@@ -9,6 +9,7 @@ import {
   lookupItem,
   type ItemLookup,
 } from './box';
+import { hiddenIds, PageGeometry, visibleItems } from './page';
 import { labelSize, placeLabel } from './label';
 import { distance, rotatePoint } from './vec';
 import { isOverlay } from '../core/mark';
@@ -35,7 +36,7 @@ function endpointItem(
   const item = lookupItem(lookup, id);
   if (item?.kind !== 'group') return item;
   // Connectors cannot define their own target's bounds without a routing cycle.
-  const content = flattenItems(item.children ?? [])
+  const content = visibleItems(item.children ?? [])
     .filter((child) => child.kind !== 'connector' && child.kind !== 'group' && !isOverlay(child))
     .map((child) => lookupItem(lookup, child.id) ?? child);
   return content.length ? { ...item, ...boundsOf(content, lookup, outline), rotation: 0 } : item;
@@ -844,7 +845,7 @@ function connectorGeometry(
 interface LanePass {
   outline?: OutlineResolver;
   items: Item[];
-  signature: unknown[];
+  current?: (items: Item[]) => boolean;
   map: ItemLookup;
   /** First position of each id. */
   index: Map<string, number>;
@@ -860,66 +861,114 @@ interface LanePass {
 }
 const lanePasses = new WeakMap<object, LanePass>();
 
-/** Everything routing reads, so a lookup refilled or mutated in place starts a new pass. */
-const laneFields = (item: Item): unknown[] => [
-  item,
-  item.id,
-  item.kind,
-  item.x,
-  item.y,
-  item.w,
-  item.h,
-  item.rotation,
-  item.hidden,
-  item.route,
-  item.from,
-  item.to,
-  item.waypoints,
-  item.text,
-  item.trunk,
-  item.style,
-];
-
-/** Every route and label call checks the whole lookup, so the check reads fields directly. */
-function samePass(pass: LanePass, items: Item[], outline?: OutlineResolver): boolean {
-  if (pass.outline !== outline || pass.items.length !== items.length) return false;
-  const s = pass.signature;
-  for (let i = 0, f = 0; i < items.length; i++, f += 16) {
-    const item = items[i];
-    if (
-      s[f] !== item ||
-      s[f + 1] !== item.id ||
-      s[f + 2] !== item.kind ||
-      s[f + 3] !== item.x ||
-      s[f + 4] !== item.y ||
-      s[f + 5] !== item.w ||
-      s[f + 6] !== item.h ||
-      s[f + 7] !== item.rotation ||
-      s[f + 8] !== item.hidden ||
-      s[f + 9] !== item.route ||
-      s[f + 10] !== item.from ||
-      s[f + 11] !== item.to ||
-      s[f + 12] !== item.waypoints ||
-      s[f + 13] !== item.text ||
-      s[f + 14] !== item.trunk ||
-      s[f + 15] !== item.style
-    )
-      return false;
-  }
-  return true;
+// Public lookups can change in place, including the fields of a bound endpoint.
+function sameEnd(a?: Endpoint, b?: Endpoint) {
+  if (!a || !b) return a === b;
+  if (!('item' in a)) return !('item' in b) && a.x === b.x && a.y === b.y;
+  return (
+    'item' in b &&
+    a.item === b.item &&
+    a.side === b.side &&
+    a.anchor?.[0] === b.anchor?.[0] &&
+    a.anchor?.[1] === b.anchor?.[1]
+  );
 }
 
-function lanePass(lookup: object, items: Item[], outline?: OutlineResolver): LanePass {
+function signature(items: Item[], outline?: OutlineResolver) {
+  const simpleEnd = (end?: Endpoint) =>
+    end && 'item' in end && (!end.side || end.side === 'auto') && !end.anchor
+      ? end.item
+      : undefined;
+  const snapshot = items.map((item) => ({
+    item,
+    id: item.id,
+    kind: item.kind,
+    hidden: item.hidden,
+    x: item.x,
+    y: item.y,
+    w: item.w,
+    h: item.h,
+    rotation: item.rotation,
+    route: item.route,
+    trunk: item.trunk,
+    dash: item.style?.dash,
+    from: simpleEnd(item.from),
+    to: simpleEnd(item.to),
+    value: item.text?.value,
+    size: item.text?.size,
+    waypoints: item.waypoints,
+    children: item.children,
+  }));
+  // A custom outline may depend on any item field. Preserve nested geometry by value.
+  const detail = items
+    .filter((item) => outline || item.children || item.waypoints)
+    .map((item) => [item, JSON.stringify(item)] as const);
+  const fixed = snapshot
+    .filter((s) => s.kind === 'connector' && (!s.from || !s.to))
+    .map(({ item }) => ({
+      item,
+      from: structuredClone(item.from),
+      to: structuredClone(item.to),
+    }));
+  return (list: Item[]) => {
+    if (list.length !== snapshot.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i],
+        s = snapshot[i];
+      if (
+        s.item !== item ||
+        s.id !== item.id ||
+        s.kind !== item.kind ||
+        s.hidden !== item.hidden ||
+        s.children !== item.children
+      )
+        return false;
+      if (item.kind === 'connector') {
+        if (
+          s.route !== item.route ||
+          s.trunk !== item.trunk ||
+          s.dash !== item.style?.dash ||
+          s.waypoints !== item.waypoints ||
+          s.value !== item.text?.value ||
+          s.size !== item.text?.size ||
+          s.from !== simpleEnd(item.from) ||
+          s.to !== simpleEnd(item.to)
+        )
+          return false;
+      } else if (
+        s.x !== item.x ||
+        s.y !== item.y ||
+        s.w !== item.w ||
+        s.h !== item.h ||
+        s.rotation !== item.rotation
+      )
+        return false;
+    }
+    return (
+      fixed.every(({ item, from, to }) => sameEnd(from, item.from) && sameEnd(to, item.to)) &&
+      detail.every(([item, value]) => JSON.stringify(item) === value)
+    );
+  };
+}
+
+function lanePass(lookup: ItemLookup, outline?: OutlineResolver): LanePass {
   const cached = lanePasses.get(lookup);
-  if (cached && samePass(cached, items, outline)) return cached;
-  const map = new Map(items.map((node) => [node.id, node])),
-    area = field(items);
+  if (cached && cached.outline === outline && !cached.current) return cached;
+  const source = listedItems(lookup);
+  if (cached && cached.outline === outline && cached.current?.(source)) return cached;
+  const hidden = hiddenIds(source);
+  const items = hidden.size
+    ? source.map((item) => (hidden.has(item.id) && !item.hidden ? { ...item, hidden: true } : item))
+    : source;
+  const map =
+    lookup instanceof PageGeometry ? lookup : new Map(items.map((node) => [node.id, node]));
+  const area = field(items);
   const trunks = pageTrunks(items, map, area, outline);
   for (const [index, points] of trunks) reserve(area, points, index, true);
   const pass: LanePass = {
     outline,
     items,
-    signature: items.flatMap(laneFields),
+    current: lookup instanceof PageGeometry ? undefined : signature(source, outline),
     map,
     index: new Map([...items.entries()].reverse().map(([i, node]) => [node.id, i])),
     area,
@@ -958,7 +1007,7 @@ function advance(pass: LanePass, stop: number): void {
 
 /** Index of `item` in the pass, or -1, after routing every connector before it. */
 function locate(item: Item, lookup: ItemLookup, outline?: OutlineResolver) {
-  const pass = lanePass(lookup, listedItems(lookup), outline);
+  const pass = lanePass(lookup, outline);
   const index = pass.index.get(item.id) ?? -1;
   advance(pass, index < 0 ? pass.items.length : index + 1);
   pass.area.limit = index < 0 ? Infinity : index;
@@ -996,8 +1045,8 @@ function sameRoute(stored: Item, copy: Item): boolean {
     !!stored.hidden === !!copy.hidden &&
     !stored.waypoints?.length &&
     !copy.waypoints?.length &&
-    JSON.stringify(stored.from) === JSON.stringify(copy.from) &&
-    JSON.stringify(stored.to) === JSON.stringify(copy.to)
+    sameEnd(stored.from, copy.from) &&
+    sameEnd(stored.to, copy.to)
   );
 }
 
@@ -1092,8 +1141,7 @@ export function routePage(
   items: Item[],
   outline?: OutlineResolver,
 ): { id: string; points: Point[]; label?: Box }[] {
-  const lookup = new Map(flattenItems(items).map((item) => [item.id, item]));
-  const pass = lanePass(lookup, [...lookup.values()], outline);
+  const pass = lanePass(PageGeometry.from(items), outline);
   label(pass, pass.items.length);
   return [...pass.routes].map(([index, route]) => ({
     id: pass.items[index].id,

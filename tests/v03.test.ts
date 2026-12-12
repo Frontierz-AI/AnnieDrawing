@@ -258,3 +258,51 @@ describe('host vocabulary aliases', () => {
     expect(compact).not.toMatch(/"from":"a"/);
   });
 });
+
+describe('structural and partial session summaries', () => {
+  it('reports the current parent and order on apply, undo and redo', () => {
+    const d = createDoc();
+    d.apply([
+      { op: 'add', item: rect('a') },
+      { op: 'add', item: rect('b', 200) },
+      { op: 'add', item: { kind: 'group', id: 'g' } },
+    ]);
+    d.apply([{ op: 'order', id: 'a', to: 'front' }]);
+    expect(d.describe({ since: 1 })).toContain('index 2 in page p_main');
+    d.undo();
+    expect(d.describe({ since: 2 })).toContain('index 0 in page p_main');
+    d.redo();
+    expect(d.describe({ since: 3 })).toContain('index 2 in page p_main');
+    d.apply([{ op: 'reparent', id: 'a', parent: 'g' }]);
+    d.apply([{ op: 'set', id: 'a', patch: { x: 25 } }]);
+    expect(d.describe({ since: 4 })).toContain('index 0 in group g');
+    expect(d.describe({ since: 5 })).not.toContain('index 0');
+  });
+  it('uses the entire visible page for space and reports omitted removals', () => {
+    const d = createDoc();
+    d.apply([
+      { op: 'add', item: rect('a') },
+      { op: 'add', item: rect('b', 500) },
+      {
+        op: 'add',
+        item: { kind: 'group', id: 'g', hidden: true, children: [rect('child', 1400)] },
+      },
+    ]);
+    d.apply([{ op: 'set', id: 'a', patch: { x: 10 } }]);
+    expect(d.describe({ since: 1, freeSpace: true })).toContain('from x=640');
+    d.apply([
+      { op: 'remove', id: 'a' },
+      { op: 'remove', id: 'b' },
+    ]);
+    const summary = d.describe({ since: 2, maxItems: 1 });
+    expect(summary).toContain('removed a rect');
+    expect(summary).toContain('1 more removal');
+  });
+  it('retains the removals of a deleted page in a document delta', () => {
+    const d = createDoc();
+    d.apply([{ op: 'page.add', page: { id: 'two', name: 'Two', items: [rect('gone')] } }]);
+    d.apply([{ op: 'page.remove', id: 'two' }]);
+    expect(d.describe({ since: 1 })).toContain('removed gone rect from page two');
+    expect(d.describe({ since: 1, scope: 'page' })).toContain('No changes');
+  });
+});

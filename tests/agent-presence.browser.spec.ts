@@ -674,20 +674,29 @@ test('compact startup diagram finishes with varied nodes and the complete diagra
     );
   });
   await expect(page.locator('.annie-agent-cursor,.annie-agent-pending')).toHaveCount(0);
-  const result = await page.evaluate(() => {
-    const board = window.__anniedrawing![0],
-      viewport = board.stage.lens.viewport();
-    const bounds = board.boundsOf();
-    return {
-      fills: board.query({ kind: 'rect' }).map((item) => item.style!.fill),
-      fits:
-        bounds.x >= viewport.x &&
-        bounds.y >= viewport.y &&
-        bounds.x + bounds.w <= viewport.x + viewport.w &&
-        bounds.y + bounds.h <= viewport.y + viewport.h,
-    };
-  });
-  expect(new Set(result.fills).size).toBe(5);
-  expect(result.fits).toBe(true);
+  const fills = await page.evaluate(() =>
+    window.__anniedrawing![0].query({ kind: 'rect' }).map((item) => item.style!.fill),
+  );
+  expect(new Set(fills).size).toBe(5);
+
+  // The Fellow camera starts its flight when the cursor leaves.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const board = window.__anniedrawing![0];
+        const viewport = board.view.viewport,
+          bounds = board.boundsOf();
+        return (
+          bounds.x >= viewport.x &&
+          bounds.y >= viewport.y &&
+          bounds.x + bounds.w <= viewport.x + viewport.w &&
+          bounds.y + bounds.h <= viewport.y + viewport.h
+        );
+      }),
+    )
+    .toBe(true);
+  const boxes = page.locator('[data-ad-kind="rect"]');
+  await expect(boxes).toHaveCount(5);
+  for (const box of await boxes.all()) await expect(box).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: info.outputPath('startup-diagram.png') });
 });

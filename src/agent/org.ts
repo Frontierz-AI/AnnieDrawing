@@ -1,5 +1,6 @@
 import type { Box, Item } from '../core/types';
 import { compactLabeledBoxSize } from '../core/textFit';
+import { apart, diagramOffset, union } from '../geo/fit';
 import { itemBounds } from '../geo/box';
 import { TRUNK_STUB } from '../geo/trunk';
 import type { PlaceShift } from './place';
@@ -61,19 +62,6 @@ const solid = (item: Item) => (item.style?.dash ?? 'solid') === 'solid';
 const automatic = (end: Item['from']) =>
   !!end && 'item' in end && !end.anchor && (!end.side || end.side === 'auto');
 const endId = (end: Item['from']) => (end && 'item' in end ? end.item : undefined);
-const union = (boxes: Box[]): Box => {
-  let [x, y, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const b of boxes) {
-    x = Math.min(x, b.x);
-    y = Math.min(y, b.y);
-    right = Math.max(right, b.x + b.w);
-    bottom = Math.max(bottom, b.y + b.h);
-  }
-  return { x, y, w: right - x, h: bottom - y };
-};
-const apart = (a: Box, b: Box) =>
-  Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h);
-
 /** A laid-out subtree: centers relative to its root's center, and its extent on each row below. */
 interface Shape {
   /** Node id, center offset across, and row offset from the subtree root. */
@@ -531,19 +519,7 @@ export function layoutOrg(input: OrgLayout): OrgResult {
           input.isNode(item) && (!fresh.has(item.id) || done.has(item.id)) && !boxes.has(item.id),
       )
       .map((item) => itemBounds(item));
-    let dx = -area.x,
-      dy = -area.y;
-    if (existing.length) {
-      const content = union(existing),
-        space = input.gap * 1.5;
-      const right = { x: content.x + content.w + space, y: content.y },
-        below = { x: content.x, y: content.y + content.h + space };
-      const zoom = (at: { x: number; y: number }) =>
-        input.zoom(union([content, { ...area, ...at }]));
-      const at = zoom(below) > zoom(right) + 1e-3 ? below : right;
-      dx = at.x - area.x;
-      dy = at.y - area.y;
-    }
+    const { dx, dy } = diagramOffset(area, existing, input.gap, input.zoom);
     for (const [id, box] of boxes) move(id, { ...box, x: box.x + dx, y: box.y + dy });
   }
   return {

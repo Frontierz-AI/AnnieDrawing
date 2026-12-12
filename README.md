@@ -87,7 +87,11 @@ The host element must have a nonzero width and height, for example `height: 600p
 
 `board.getPointer()` returns a copy of the last human pointer: `{ x, y, pageId, inside, pointerType, ageMs, itemId }`, or `null` before a pointer is observed, after a page switch, or after destruction. Coordinates are page-space. While `inside` is true they follow pan and zoom; `itemId` is the topmost hittable item or `null`. Editor controls are excluded. Leaving, blur, hidden tabs, cancel, or touch release sets `inside: false` and preserves the last point. `ageMs` measures time since the last pointer event, not camera changes. Treat an outside point as historical; ask the user to point again when ambiguous. Pointer state is never serialized.
 
-Pass `expectedRevision` from the read that informed an edit to `apply` or `board_apply`. A mismatch returns `STALE_REVISION` without applying any operation, including in lenient or dry-run mode. Read again before retrying. This guards one session only: `load()` and `clear()` reset revisions.
+Read `const expectedContext = board.context` alongside the items you plan to edit. Pass it to `board.apply(ops, { origin: 'agent:planner', expectedContext })`. The context contains `{ sessionId, pageId, revision }`. Switching the active page or replacing the document with `load()` or `clear()` can make the context stale (`STALE_CONTEXT`). A different revision in the same context returns `STALE_REVISION`. Both checks run before any edit, including in lenient and dry-run mode. Read again before retrying. `expectedRevision` alone still checks only the revision counter, which resets on load and clear.
+
+In a browser, a `set` that writes the text or table cell a person is editing returns `EDIT_CONFLICT`. Keep the draft open and retry after the person finishes. Other cells and unrelated fields remain editable.
+
+Pass `withContext: true` to `board_read`, `board_query` or `board_describe` for `{ result, context }`. Reuse that `context` as `expectedContext` on `board_apply`. Omitting `withContext` keeps the original response shape.
 
 ## Headless document
 
@@ -99,6 +103,8 @@ console.log(doc.toJSON());
 ```
 
 `createDoc` returns `apply`, `get`, `query`, `describe`, `kindsSince`, `changesSince`, `toJSON`, `undo`, `redo`, `load`, `clear`, `on`, `revision`, `canUndo`, `canRedo`, `itemSignal`, `fieldSignal`, and `childrenSignal`. It does not create DOM nodes. `kindsSince(since?)` lists built-in kinds added or last changed after that catalog version; omit `since` or pass `0` for the full catalog. `changesSince(since)` lists committed session slices. `describe({ since })` lists items written or removed after that session revision.
+
+The first SVG or raster export loads the drawing exporter on demand. Raster formats also load the rasterizer. The export captures the drawing and viewport at the time of the call. For offline use, include the generated chunks in the host's precache. JSON export works without them.
 
 ## Agent tools
 

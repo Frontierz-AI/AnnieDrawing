@@ -27,12 +27,9 @@ if (live && (!allowedOrigin || new URL(allowedOrigin).origin !== allowedOrigin))
     'Live mode requires ANNIEDRAWING_BRIDGE_ORIGIN matching the exact browser origin.',
   );
 const supportedVersions = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const definitions = toolDefs.map((tool) => ({
-  name: tool.name ?? tool.function?.name,
-  description: tool.description ?? tool.function?.description,
-  inputSchema: tool.inputSchema ?? tool.parameters ?? tool.function?.parameters,
-}));
-const names = new Set(definitions.map((tool) => tool.name));
+const browserTools = new Set(['board_snapshot', 'board_view_fit']);
+const definitions = toolDefs.filter(({ name }) => live || !browserTools.has(name));
+const names = new Set(toolDefs.map((tool) => tool.name));
 let doc = live
   ? null
   : createDoc(documentPath ? JSON.parse(await readFile(documentPath, 'utf8')) : undefined);
@@ -114,7 +111,7 @@ if (live) {
 
 async function callTool(name, input) {
   if (!live) {
-    if (name === 'board_snapshot' || name === 'board_view_fit')
+    if (browserTools.has(name))
       throw new Error(`${name} requires --live and a connected browser board.`);
     const result = await runTool(doc, name, input);
     if (persist && name === 'board_apply' && result?.ok && !input.dryRun) {

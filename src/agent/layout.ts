@@ -1,7 +1,11 @@
 import type { AgentLayout, Box, Endpoint, Item, ItemText, Page, Placement } from '../core/types';
 import { lockedItems } from '../core/locks';
-import { textFontSize, textPlaceGap } from '../core/textFit';
-import { flattenItems, itemBounds } from '../geo/box';
+import { apart, diagramOffset, fitZoom, union, usableSize } from '../geo/fit';
+import { labelSpan } from '../geo/label';
+import { textPlaceGap } from '../core/textFit';
+import { visibleItems } from '../geo/page';
+import { allowGrowth } from './growth';
+import { itemBounds } from '../geo/box';
 import { layoutOrg } from './org';
 import { isFlowNode, makeRoom, placeAgentItem, type BatchLinks, type PlaceShift } from './place';
 
@@ -37,11 +41,11 @@ export interface PendingLayout {
   /** Ids the batch's top-level adds create. */
   batch: ReadonlySet<string>;
   /** Adds sent with `w` or `h`. */
-  sized: ReadonlySet<string>;
+  sized: Set<string>;
   /** Adds sent with `heads`. */
-  headed: ReadonlySet<string>;
+  headed: Set<string>;
   /** Existing items whose size the batch changed, with their size before it. */
-  resized: Map<string, { w: number; h: number }>;
+  resized: Map<string, Item>;
 }
 
 /**
@@ -73,7 +77,7 @@ export function layoutPages(
       ? view
       : { w: 1280, h: 760 };
   for (const page of pages) {
-    const items = flattenItems(page.items),
+    const items = visibleItems(page.items),
       byId = new Map(items.map((item) => [item.id, item]));
     // Hints whose node and reference are on this page; a missing reference leaves a plain node.
     const open = new Map<string, Hint>();
@@ -119,7 +123,7 @@ export function layoutPages(
       org || (implicit && items.some((item) => item.kind === 'connector' && item.trunk));
     // An organization chart also lays out trees whose reporting lines alone are new, or whose
     // boxes changed size.
-    if (!nodes.length && !charts) continue;
+    if (!nodes.length && !charts && !resized.size) continue;
     const start = new Map(
       [...nodes, ...attached.keys()]
         .filter((id) => byId.has(id))
@@ -128,6 +132,8 @@ export function layoutPages(
     const locked = lockedItems(page.items);
     const movable = (item: Item) => !locked.has(item.id) && options.placed(item.id),
       shift = (shift: PlaceShift) => options.shift(byId.get(shift.id)!, shift);
+    if (resized.size)
+      allowGrowth(items, byId, resized, sized, movable, options.gap, options.resize, shift);
     let rest = nodes;
     if (charts) {
       const chart = layoutOrg({
@@ -198,39 +204,9 @@ export function isLayoutNode(item: Item): boolean {
   return !item.hidden && isFlowNode(item);
 }
 
-/** The zoom the camera's fit picks for a box: 96 px padding per side, capped at 1.5. */
-function fitZoom(box: Box, viewport: { w: number; h: number }): number {
-  const w = Math.max(120, viewport.w - Math.min(192, viewport.w * 0.3)),
-    h = Math.max(120, viewport.h - Math.min(192, viewport.h * 0.35));
-  return Math.max(0.05, Math.min(1.5, w / Math.max(1, box.w), h / Math.max(1, box.h)));
-}
-
-/** Room a connector label needs, as the stage draws it: at most 240 px wide plus padding. */
-function labelSpan(text: ItemText | undefined, right: boolean): number {
-  const value = text?.value.trim();
-  if (!value) return 0;
-  const size = textFontSize(text),
-    width = value.length * size * 0.62;
-  return 32 + (right ? Math.min(240, width) + 16 : Math.ceil(width / 240) * size * 1.25 + 6);
-}
-
 /** Weight that keeps trunk nodes on one line: everything else yields to them. */
 const LINE = 1e6;
 const end = (point?: Endpoint) => (point && 'item' in point ? point.item : undefined);
-const union = (boxes: Box[]): Box | undefined => {
-  if (!boxes.length) return;
-  let [x, y, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const b of boxes) {
-    x = Math.min(x, b.x);
-    y = Math.min(y, b.y);
-    right = Math.max(right, b.x + b.w);
-    bottom = Math.max(bottom, b.y + b.h);
-  }
-  return { x, y, w: right - x, h: bottom - y };
-};
-/** Clear space between two boxes along their best axis; negative when they overlap. */
-const apart = (a: Box, b: Box) =>
-  Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h);
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
 /** Weighted isotonic regression (pool adjacent violators). */
@@ -683,7 +659,7 @@ function layoutBatch(input: BatchLayout): void {
     const boxes = new Map<string, Box>();
     let top = 0;
     for (const ids of groups) {
-      const area = union(ids.map((id) => result.boxes.get(id)!))!;
+      const area = union(ids.map((id) => result.boxes.get(id)!));
       for (const id of ids) {
         const box = result.boxes.get(id)!;
         boxes.set(id, { ...box, x: box.x - area.x, y: box.y - area.y + top });
@@ -693,7 +669,7 @@ function layoutBatch(input: BatchLayout): void {
     return boxes;
   }
 
-  const zoomOf = (boxes: Map<string, Box>) => fitZoom(union([...boxes.values()])!, viewport);
+  const zoomOf = (boxes: Map<string, Box>) => fitZoom(union([...boxes.values()]), viewport);
 
   function flow(ids: string[]): Map<string, Box> {
     const dirs: Direction[] = hint.direction
@@ -774,8 +750,8 @@ function layoutBatch(input: BatchLayout): void {
         (a, i) => apart(a, hubBox) >= near && boxes.every((b, j) => j <= i || apart(a, b) >= S),
       ),
     );
-    const usable = viewport.h - Math.min(192, viewport.h * 0.35);
-    if (union([hubBox, ...boxes])!.h > usable / 0.6) {
+    const usable = usableSize(viewport).h;
+    if (union([hubBox, ...boxes]).h > usable / 0.6) {
       // Too tall to read: two columns beside the hub, clockwise from the top right.
       const half = Math.ceil(spokes.length / 2);
       const column = (list: number[], side: 1 | -1) => {
@@ -1045,7 +1021,7 @@ function layoutBatch(input: BatchLayout): void {
           move(id, box);
         }
       if (title) {
-        const area = union(placed)!,
+        const area = union(placed),
           item = byId.get(title)!;
         move(
           title,
@@ -1061,25 +1037,13 @@ function layoutBatch(input: BatchLayout): void {
     const boxes = arrange(ids, ids === grid || ids.length < 2);
     compose(boxes, satellites.get(ids) ?? []);
     if (title) {
-      const area = union([...boxes.values()])!,
+      const area = union([...boxes.values()]),
         item = byId.get(title)!;
       for (const box of boxes.values()) box.y += item.h + S / 2;
       boxes.set(title, { x: area.x, y: area.y, w: item.w, h: item.h });
     }
-    const area = union([...boxes.values()])!;
-    const content = union(solid());
-    let dx = -area.x,
-      dy = -area.y;
-    if (content) {
-      const space = G * 1.5;
-      const right = { x: content.x + content.w + space, y: content.y },
-        below = { x: content.x, y: content.y + content.h + space };
-      const zoom = (at: { x: number; y: number }) =>
-        fitZoom(union([content, { ...area, ...at }])!, viewport);
-      const at = zoom(below) > zoom(right) + 1e-3 ? below : right;
-      dx = at.x - area.x;
-      dy = at.y - area.y;
-    }
+    const area = union([...boxes.values()]);
+    const { dx, dy } = diagramOffset(area, solid(), G, (box) => fitZoom(box, viewport));
     for (const [id, box] of boxes) move(id, { ...box, x: box.x + dx, y: box.y + dy });
   });
 }

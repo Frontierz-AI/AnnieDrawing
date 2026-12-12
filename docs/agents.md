@@ -38,7 +38,17 @@ Filters combine with AND. `kind` may be one string or an array. `text` matches `
 
 `board.getPointer()` returns a copy of the last human pointer: `{ x, y, pageId, inside, pointerType, ageMs, itemId }`, or `null` before a pointer is observed, after a page switch, or after destruction. Coordinates are page-space. While `inside` is true they follow pan and zoom; `itemId` is the topmost hittable item or `null`. Editor controls are excluded. Leaving, blur, hidden tabs, cancel, or touch release sets `inside: false` and preserves the last point. `ageMs` measures time since the last pointer event, not camera changes. Treat an outside point as historical; ask the user to point again when ambiguous. Pointer state is never serialized.
 
-Pass `expectedRevision` from the read that informed an edit to `apply` or `board_apply`. A mismatch returns `STALE_REVISION` without applying any operation, including in lenient or dry-run mode. Read again before retrying. This guards one session only: `load()` and `clear()` reset revisions.
+`describe({ since })` reports order and parent changes and counts omitted removals. `freeSpace` considers visible obstacles on the whole page even in a delta. Children of hidden groups inherit their visibility for geometry, placement and queries.
+
+`context.pageId` is the default destination for a new top-level item. It is the active page in a browser and the first page in a headless document. Set `page` on an `add` targeting a different page. A query filter does not switch the active page.
+
+Read `const expectedContext = board.context` alongside the items you plan to edit. Pass it to `board.apply(ops, { origin: 'agent:planner', expectedContext })`. The context contains `{ sessionId, pageId, revision }`. Switching the active page or replacing the document with `load()` or `clear()` can make the context stale (`STALE_CONTEXT`). A different revision in the same context returns `STALE_REVISION`. Both checks run before any edit, including in lenient and dry-run mode. Read again before retrying. `expectedRevision` alone still checks only the revision counter, which resets on load and clear.
+
+In a browser, a `set` that writes the text or table cell a person is editing returns `EDIT_CONFLICT`. Keep the draft open and retry after the person finishes. Other cells and unrelated fields remain editable.
+
+Pass `withContext: true` to `board_read`, `board_query` or `board_describe` for `{ result, context }`. Reuse that `context` as `expectedContext` on `board_apply`. Omitting `withContext` keeps the original response shape.
+
+When a longer label would overlap a neighbor, automatic agent layout tries wrapping at the old width, then making room by shifting movable neighbors. Inspect `result.moved` and check for `OVERLAPS_EXISTING` warnings. Each warning names both items in a remaining overlap. Organization charts keep their own row layout.
 
 ## Apply a batch
 
@@ -66,7 +76,7 @@ board.describe({ detail: 'normal' });
 
 After a successful apply, use `result.created` for the stored ids, `result.updated` for existing items the batch changed, and `result.removed` for items it deleted, including the children of a removed group and the marks of a removed target. Report those instead of diffing `query()` before and after. Prefer unique ids so they match what you sent. If they do not, the batch still committed:
 
-- `OVERLAPS_EXISTING`: a new item intersects another item.
+- `OVERLAPS_EXISTING`: a new, resized or moved item intersects another visible item on the same page.
 - `ID_REMAPPED`: an `agent:` create id was already in the document or earlier in this batch. The item is stored as `id_1`, then `_2`, and so on. Same-batch `place`, parent, connector, and mark `target` refs are rewritten to the stored ids. `get` with the id you sent returns the older item. User and API origins still reject duplicate ids.
 - `LAYOUT_FAILED`: the layout stopped with an error, and the nodes stay where they were created.
 
@@ -118,6 +128,22 @@ Re-read affected IDs before deleting, moving, or renaming existing work if a per
 `add.item.kind` accepts `rectangle` and `arrow`. Those store as `rect` and `connector`. Connector `from` / `to` accept a string item id. `text` accepts a plain string, stored as `{ value }`; a string `set` patch changes only the value. Color names such as `black` store as palette tokens (`ink`). Compact JSON writes the stored form.
 
 ## Tool dispatch
+
+A guarded edit can use the context from any of the three read tools. A validation error includes the input path when available, such as `ops[1].item.w`.
+
+```js
+const { result: matches, context } = await runTool(board, 'board_query', {
+  kind: 'rect',
+  withContext: true,
+});
+if (matches?.length === 1) {
+  const change = await runTool(board, 'board_apply', {
+    expectedContext: context,
+    ops: [{ op: 'set', id: matches[0].id, patch: { text: 'Ready' } }],
+  });
+  if (!change.ok) console.warn(change.errors ?? change.error);
+}
+```
 
 ```ts
 import { toolDefs, runTool } from 'anniedrawing/agent';

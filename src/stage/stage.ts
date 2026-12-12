@@ -9,7 +9,9 @@ import type {
   Point,
 } from '../core/types';
 import { isOverlay } from '../core/mark';
-import { applyDraft } from '../core/item';
+import { applyDraft, sameIds } from '../core/item';
+import { visualBounds } from '../geo/visual';
+import { PageGeometry } from '../geo/page';
 import { lockedItems } from '../core/locks';
 import { boundsOf, boxCorners, flattenItems, itemBounds, type OutlineResolver } from '../geo/index';
 import { createKindRegistry, type KindDef } from '../kinds/registry';
@@ -59,7 +61,7 @@ export class Stage {
   };
   private grid = document.createElement('div');
   private records = new Map<string, RecordView>();
-  private lookup = new Map<string, Item>();
+  private lookup = new PageGeometry();
   private originals = new Map<string, Item>();
   private ancestors = new Map<string, string[]>();
   private locked = new Set<string>();
@@ -185,7 +187,7 @@ export class Stage {
       this.theme,
     );
     const entries: { item: Item; hidden: boolean }[] = [];
-    this.lookup.clear();
+    this.lookup = new PageGeometry();
     this.originals.clear();
     this.ancestors.clear();
     this.dependencies.clear();
@@ -230,7 +232,7 @@ export class Stage {
       const { item, hidden } = entries[order];
       retained.add(item.id);
       let record = this.records.get(item.id);
-      const box = itemBounds(item, this.lookup, this.resolveOutline);
+      const box = visualBounds(item, this.lookup, this.resolveOutline);
       const entry = {
         minX: box.x,
         minY: box.y,
@@ -291,6 +293,7 @@ export class Stage {
   }
   private renderDrafts(drafts?: Map<string, Partial<Item>>): void {
     const dirty = new Set([...this.previousDrafts, ...(drafts?.keys() ?? [])]);
+    if (dirty.size) this.lookup = new PageGeometry(this.lookup);
     for (const id of dirty) {
       const original = this.originals.get(id);
       if (!original) continue;
@@ -314,7 +317,7 @@ export class Stage {
       const item = this.lookup.get(id),
         record = this.records.get(id);
       if (!item || !record) continue;
-      const box = itemBounds(item, this.lookup, this.resolveOutline);
+      const box = visualBounds(item, this.lookup, this.resolveOutline);
       const entry = { minX: box.x, minY: box.y, maxX: box.x + box.w, maxY: box.y + box.h, id };
       if (JSON.stringify(entry) !== JSON.stringify(record.entry)) {
         this.index.remove(record.entry);
@@ -344,12 +347,12 @@ export class Stage {
     }
     this.presence?.prune();
   }
+  /** Repaint a deferred field after its editor closes. */
+  invalidate(id: string) {
+    this.previousDrafts.add(id);
+  }
   setSelection(ids: string[]): void {
-    if (
-      ids.length === this.selected.length &&
-      ids.every((id, index) => id === this.selected[index])
-    )
-      return;
+    if (sameIds(ids, this.selected)) return;
     const previous = new Set(this.selected);
     this.selected = [...ids];
     for (const id of previous)

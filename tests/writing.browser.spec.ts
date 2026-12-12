@@ -19,9 +19,17 @@ async function mount(page: Page, presence: Record<string, unknown> = { write: tr
     const state = window as unknown as WritingWindow;
     state.presented = [];
     state.samples = [];
-    board.on('presented', (event: { ids: string[] }) =>
-      state.presented.push({ ids: event.ids, t: performance.now() }),
-    );
+    board.on('presented', (event: { ids: string[] }) => {
+      // The next animation frame can arrive well after the event on a busy runner.
+      const t = performance.now();
+      const revealed = event.ids.filter((id) => {
+        const text = document.querySelector<HTMLElement>(
+          `[data-ad-id="${CSS.escape(id)}"] > .annie-text`,
+        );
+        return text?.style.clipPath === '' && getComputedStyle(text).visibility === 'visible';
+      });
+      state.presented.push({ t, revealed });
+    });
   }, presence);
 }
 
@@ -36,10 +44,9 @@ interface Sample {
   pen: boolean;
 }
 interface WritingWindow {
-  presented: { ids: string[]; t: number }[];
+  presented: { t: number; revealed: string[] }[];
   samples: Sample[];
   sampling: boolean;
-  started: number;
 }
 
 /** Sample every frame until stopped. */
@@ -213,7 +220,7 @@ test('a 60-character text is written left to right and complete in the document 
   expect(after.opacity).toBe('1');
   const events = await presented(page);
   expect(events).toHaveLength(1);
-  expect(events[0].t).toBeGreaterThanOrEqual(end - 40);
+  expect(events[0].revealed).toEqual(['line']);
 });
 
 test('multi-line plain and md labels are revealed line by line in order', async ({ page }) => {
@@ -310,10 +317,12 @@ test('a batch duration ends at the presented event and shares time by text lengt
   test.info().annotations.push({ type: 'measured', description: `presented after ${total} ms` });
   expect(total).toBeGreaterThan(1850);
   expect(total).toBeLessThan(2250);
-  const ends = ['t0', 't1', 't2'].map((id) => span(list, id).end);
-  expect(events[0].t).toBeGreaterThanOrEqual(ends[2] - 40);
+  expect(span(list, 't2').clipped.length).toBeGreaterThan(0);
+  expect(events[0].revealed).toEqual(['t0', 't1', 't2']);
   // Each item's share of the batch runs from the previous item's end to its own end.
-  const shares = [ends[0] - started, ends[1] - ends[0], ends[2] - ends[1]];
+  const first = span(list, 't0').end,
+    second = span(list, 't1').end;
+  const shares = [first - started, second - first, events[0].t - second];
   const lengths = values.map((value) => value.length);
   // Twice the text takes about twice the time. This holds when frames run late, because a stop
   // that overruns leaves less time for the rest and they still split it by length.

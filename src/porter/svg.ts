@@ -1,13 +1,16 @@
 import { CARD_CORNER } from '../core/defaults';
-import { allItems } from '../core/item';
+import { hiddenIds, PageGeometry, visibleItems } from '../geo/page';
+import { visualBounds } from '../geo/visual';
+import { union } from '../geo/fit';
 import { hostnameOf, normalizeHref, parseVideo } from '../core/links';
-import { wrapPlainText } from '../core/textFit';
+import { labelRows } from '../core/textFit';
 import { richTextRows } from './richSvg';
 import type { AnnieDoc, Box, ExportOptions, Item } from '../core/types';
 import {
-  boundsOf,
+  boxCorners,
+  boxFromPoints,
+  centerOf,
   connectorLabel,
-  flattenItems,
   itemBounds,
   labelLines,
   markGeometry,
@@ -32,40 +35,25 @@ export interface SVGExportOptions extends ExportOptions {
   bounds?: Box;
   kinds?: KindDef[];
 }
-function wrapText(value: string, width: number, size: number): string[] {
-  return wrapPlainText(value, width, size, 0.53);
-}
 function textMarkup(item: Item, theme: 'light' | 'dark', box?: Box): string {
   if (!item.text?.value) return '';
   const size = fontSize(item.text);
-  const padding = item.kind === 'text' ? 0 : item.kind === 'note' ? 20 : 12;
-  const width =
-    item.w * (item.kind === 'diamond' ? 0.6 : item.kind === 'ellipse' ? 0.75 : 1) - padding * 2;
-  if (item.text.format === 'md' && !box) {
-    const align = item.text.align ?? (item.kind === 'text' ? 'start' : 'center');
-    return `<text font-family="${esc(fontFamily(item.text.font))}" font-size="${size}" text-anchor="${align === 'center' ? 'middle' : align}" fill="${esc(labelColor(item, theme))}">${richTextRows(item, size, padding, width, 0.53)}</text>`;
-  }
-  // Connector labels wrap like the shared headless label box, so the board and export agree.
-  const lines = box ? labelLines(item.text) : wrapText(item.text.value, width, size);
-  const lineHeight = size * (box ? 1.25 : 1.35);
-  const connectorPoint = box && { x: box.x + box.w / 2, y: box.y + box.h / 2 };
-  const align = item.text.align ?? (item.kind === 'text' ? 'start' : 'center');
-  const anchor = align === 'start' ? 'start' : align === 'end' ? 'end' : 'middle';
-  const x =
-    connectorPoint?.x ??
-    (align === 'start' ? padding : align === 'end' ? item.w - padding : item.w / 2);
-  const textHeight = lines.length * lineHeight;
-  const y = connectorPoint
-    ? connectorPoint.y - textHeight / 2 + size
-    : item.text.valign === 'top'
-      ? padding + size
-      : item.text.valign === 'bottom'
-        ? item.h - padding - textHeight + size
-        : (item.h - textHeight) / 2 + size;
+  const layout = box ? undefined : labelRows(item, item.text);
+  const align = layout?.align ?? 'center';
+  const anchor = align === 'center' ? 'middle' : align;
+  const attributes = `font-family="${esc(fontFamily(item.text.font))}" font-size="${size}" text-anchor="${anchor}" fill="${esc(labelColor(item, theme))}"`;
+  if (layout && item.text.format === 'md')
+    return `<text ${attributes}>${richTextRows(layout)}</text>`;
+  const lines = layout
+    ? layout.laid.map((row) => row.runs.map((run) => run.text).join(''))
+    : labelLines(item.text);
+  const lineHeight = layout?.laid[0]?.h ?? size * 1.25;
+  const x = layout?.anchor ?? box!.x + box!.w / 2;
+  const y = (layout?.laid[0]?.top ?? box!.y + (box!.h - lines.length * lineHeight) / 2) + size;
   const label = box
     ? `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="${color('paper', theme)}"/>`
     : '';
-  return `${label}<text x="${x}" y="${y}" font-family="${esc(fontFamily(item.text.font))}" font-size="${size}" text-anchor="${connectorPoint ? 'middle' : anchor}" fill="${esc(labelColor(item, theme))}">${lines.map((line, index) => `<tspan x="${x}" dy="${index ? lineHeight : 0}">${esc(line) || '&#160;'}</tspan>`).join('')}</text>`;
+  return `${label}<text x="${x}" y="${y}" ${attributes}>${lines.map((line, index) => `<tspan x="${x}" dy="${index ? lineHeight : 0}">${esc(line) || '&#160;'}</tspan>`).join('')}</text>`;
 }
 
 function fitLine(value: string, width: number, size: number): string {
@@ -169,44 +157,63 @@ function cardExport(item: Item, theme: 'light' | 'dark', doc: AnnieDoc, index: n
 /** Create a portable SVG without scripts, foreignObject, or a DOM dependency. */
 export function exportSVG(doc: AnnieDoc, items: Item[], options: SVGExportOptions = {}): string {
   const theme = options.theme ?? 'light';
-  // Route against the pages being exported, as the stage routes against its page.
-  const ids = new Set(flattenItems(items).map((item) => item.id));
-  const pages = doc.pages.filter((page) =>
-    flattenItems(page.items).some((item) => ids.has(item.id)),
-  );
-  const all = allItems(pages.length ? { ...doc, pages } : doc);
-  const lookup = new Map(all.map((item) => [item.id, item]));
   const kinds = createKindRegistry(options.kinds);
   const resolveOutline = (item: Item) => kinds.get(item.kind)?.outline?.(item);
+  const selected = visibleItems(items);
+  const ids = new Set(selected.map((item) => item.id));
+  const owner = new Map<string, PageGeometry>();
   const hidden = new Set<string>();
-  const walk = (nodes: Item[], inheritedHidden: boolean) => {
-    for (const item of nodes) {
-      if (inheritedHidden || item.hidden) hidden.add(item.id);
-      if (item.children) walk(item.children, inheritedHidden || !!item.hidden);
-    }
-  };
-  for (const page of doc.pages) walk(page.items, false);
+  for (const page of doc.pages) {
+    const lookup = PageGeometry.from(page.items);
+    for (const id of hiddenIds(lookup.values())) hidden.add(id);
+    for (const id of lookup.keys()) if (ids.has(id)) owner.set(id, lookup);
+  }
+  let standalone: PageGeometry | undefined;
+  const geometry = (item: Item) => owner.get(item.id) ?? (standalone ??= PageGeometry.from(items));
   const seen = new Set<string>();
-  const visible = flattenItems(items).filter((item) => {
-    if (seen.has(item.id) || hidden.has(item.id) || item.hidden) return false;
-    // A mark is drawn only with a target, and only while that target is shown.
-    if (item.kind === 'mark' && (!markGeometry(item, lookup) || hidden.has(item.target!)))
+  const visible = selected.filter((item) => {
+    if (seen.has(item.id) || hidden.has(item.id)) return false;
+    if (item.kind === 'mark' && (hidden.has(item.target!) || !markGeometry(item, geometry(item))))
       return false;
     seen.add(item.id);
     return true;
   });
+  const tag = (item: Item, at?: Box): Box => ({
+    x: at?.x ?? 0,
+    y: (at?.y ?? 0) - 22,
+    w: item.id.length * 6.6 + 12,
+    h: 17,
+  });
   const content =
     options.bounds ??
-    (visible.length ? boundsOf(visible, lookup, resolveOutline) : { x: 0, y: 0, w: 800, h: 600 });
+    (visible.length
+      ? union(
+          visible.map((item) => {
+            const lookup = geometry(item);
+            const bounds = visualBounds(item, lookup, resolveOutline);
+            if (!options.labels) return bounds;
+            if (item.kind === 'connector' || item.kind === 'mark')
+              return union([bounds, tag(item, itemBounds(item, lookup, resolveOutline))]);
+            const label = tag(item);
+            const corners = boxCorners(
+              { ...label, x: item.x, y: item.y + label.y },
+              item.rotation,
+              centerOf(item),
+            );
+            return union([bounds, boxFromPoints(corners)]);
+          }),
+        )
+      : { x: 0, y: 0, w: 800, h: 600 });
   const padding = Math.max(0, options.padding ?? 32);
   const box = {
     x: content.x - padding,
-    y: content.y - padding - (options.labels ? 18 : 0),
+    y: content.y - padding,
     w: Math.max(1, content.w + padding * 2),
-    h: Math.max(1, content.h + padding * 2 + (options.labels ? 18 : 0)),
+    h: Math.max(1, content.h + padding * 2),
   };
   const output: string[] = [];
   for (const [itemIndex, item] of visible.entries()) {
+    const lookup = geometry(item);
     let markup = '';
     const definition = kinds.get(item.kind);
     const connector =
@@ -265,10 +272,11 @@ export function exportSVG(doc: AnnieDoc, items: Item[], options: SVGExportOption
     if (item.kind !== 'video' && item.kind !== 'link')
       markup += textMarkup(item, theme, connector && connectorLabel(item, lookup, resolveOutline));
     if (options.labels) {
-      const at = connector?.bounds ?? (mark ? itemBounds(item, lookup) : undefined),
-        x = at ? at.x : 0,
-        y = at ? at.y - 22 : -22;
-      markup += `<rect x="${x}" y="${y}" width="${item.id.length * 6.6 + 12}" height="17" rx="4" fill="#103639"/><text x="${x + 6}" y="${y + 12}" fill="#FFFFFF" font-family="monospace" font-size="10">${esc(item.id)}</text>`;
+      const { x, y, w, h } = tag(
+        item,
+        connector?.bounds ?? (mark ? itemBounds(item, lookup) : undefined),
+      );
+      markup += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="#103639"/><text x="${x + 6}" y="${y + 12}" fill="#FFFFFF" font-family="monospace" font-size="10">${esc(item.id)}</text>`;
     }
     const transform =
       connector || mark

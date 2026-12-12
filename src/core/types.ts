@@ -241,7 +241,15 @@ export type AgentLayout =
   | 'auto'
   | 'none'
   | { direction?: 'right' | 'down'; shape?: 'flow' | 'tree' | 'radial' | 'ring' | 'org' };
+/** A session-local edit guard. The page is the default destination of an add. */
+export interface BoardContext {
+  sessionId: string;
+  pageId: string;
+  revision: number;
+}
 export interface ApplyOptions {
+  /** Reject edits after a page switch, document replacement, or intervening commit. */
+  expectedContext?: BoardContext;
   /** Reject the whole batch if the document changed since this session revision. */
   expectedRevision?: number;
   /** Provenance, not auth. Default in createDoc is `api`. Non-`user` origins sanitize HTML and use LIMITS.maxBatch. */
@@ -426,6 +434,7 @@ export interface DocModel {
   /** Only `'change'` is emitted; the argument exists so subscribers are typed. */
   on(type: 'change', callback: (event: ChangeEvent) => void): () => void;
   readonly revision: number;
+  readonly context: BoardContext;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 }

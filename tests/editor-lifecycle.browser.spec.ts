@@ -128,3 +128,106 @@ test('a drag keeps its move when an agent removes one dragged item', async ({ pa
     y: 260,
   });
 });
+
+test('guards the active field and permits a style edit during a draft', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => window.__anniedrawing![0].editText('n'));
+  await page.keyboard.type('Human');
+  const results = await page.evaluate(() => {
+    const b = window.__anniedrawing![0];
+    const agent = { origin: 'agent:other' };
+    const conflict = b.apply([{ op: 'set', id: 'n', patch: { text: 'Agent' } }], agent);
+    const allowed = b.apply([{ op: 'set', id: 'n', patch: { text: { align: 'end' } } }], agent);
+    const remapped = b.apply(
+      [
+        { op: 'add', item: { kind: 'rect', id: 'n' } },
+        { op: 'set', id: 'n', patch: { text: 'New box' } },
+      ],
+      agent,
+    );
+    return { conflict, allowed, remapped, label: b.get('n_1')?.text?.value };
+  });
+  expect(results.conflict).toMatchObject({
+    ok: false,
+    errors: [{ index: 0, code: 'EDIT_CONFLICT' }],
+  });
+  expect(results.allowed.ok).toBe(true);
+  expect(results.remapped).toMatchObject({ ok: true, created: ['n_1'] });
+  expect(results.label).toBe('New box');
+  await expect(page.locator('.annie-editing')).toHaveText('Human');
+  await page.keyboard.press('Control+Enter');
+  expect(await page.evaluate(() => window.__anniedrawing![0].get('n')!.text)).toMatchObject({
+    value: 'Human',
+    align: 'end',
+  });
+});
+
+test('open cells survive other edits and catch up when cancelled', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => {
+    const b = window.__anniedrawing![0];
+    b.apply([{ op: 'add', item: { kind: 'table', id: 't', x: 100, y: 100, rows: [['A', 'B']] } }]);
+    b.editText('t');
+  });
+  await page.keyboard.type('Draft');
+  const result = await page.evaluate(() => {
+    const b = window.__anniedrawing![0];
+    return b.apply(
+      [
+        { op: 'set', id: 't', patch: { cells: { '0,0': 'Remote' } } },
+        { op: 'set', id: 't', patch: { cells: { '0,1': 'Other' } } },
+        { op: 'set', id: 't', patch: { rows: [['Replaced', 'B']] } },
+      ],
+      { origin: 'agent:other', lenient: true },
+    );
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    skipped: [
+      { index: 0, code: 'EDIT_CONFLICT' },
+      { index: 2, code: 'EDIT_CONFLICT' },
+    ],
+  });
+  await expect(page.locator('.annie-editing')).toHaveText('Draft');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-ad-cell="0,1"]')).toHaveText('Other');
+  await expect(page.locator('[data-ad-cell="0,0"]')).toHaveText('A');
+});
+
+test('switching pages invalidates a read without a commit and ids can contain commas', async ({
+  page,
+}) => {
+  await ready(page);
+  const state = await page.evaluate(() => {
+    const b = window.__anniedrawing![0];
+    b.apply([
+      {
+        op: 'page.add',
+        page: {
+          id: 'next',
+          name: 'Next',
+          items: ['a,b', 'a', 'b'].map((id, i) => ({
+            kind: 'rect',
+            id,
+            x: i * 110,
+            y: 0,
+            w: 100,
+            h: 60,
+          })),
+        },
+      },
+    ]);
+    const expectedContext = b.context;
+    b.setPage('next');
+    b.select(['a,b']);
+    b.select(['a', 'b']);
+    const result = b.apply([{ op: 'add', item: { kind: 'rect', id: 'late' } }], {
+      expectedContext,
+      origin: 'agent:other',
+    });
+    return { selection: b.selection, result, revision: b.revision, expectedContext };
+  });
+  expect(state.result).toMatchObject({ ok: false, errors: [{ code: 'STALE_CONTEXT' }] });
+  expect(state.revision).toBe(state.expectedContext.revision);
+  expect(state.selection).toEqual(['a', 'b']);
+});

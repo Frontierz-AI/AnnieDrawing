@@ -35,6 +35,54 @@ describe('atomic document operations', () => {
     json.meta.title = 'Changed';
     expect(doc.toJSON().meta.title).not.toBe('Changed');
   });
+  it('copies edited paths once across groups and pages, preserving history and signals', () => {
+    const doc = createDoc();
+    doc.apply([
+      {
+        op: 'add',
+        item: {
+          id: 'group',
+          kind: 'group',
+          children: [{ id: 'nested', kind: 'group', children: [rect('a'), rect('b', 180)] }],
+        },
+      },
+      {
+        op: 'page.add',
+        page: { id: 'second', name: 'Second', items: [rect('c'), rect('d', 200)] },
+      },
+    ]);
+    const before = doc.toJSON();
+    const group = doc.itemSignal('group'),
+      original = group.value;
+    const field = doc.fieldSignal('a', 'x');
+    const order = doc.childrenSignal('nested').value;
+    const other = doc.itemSignal('d').value;
+    const edits: Op[] = [
+      { op: 'set', id: 'a', patch: { x: 25 } },
+      { op: 'set', id: 'nested', patch: { name: 'Edited' } },
+      { op: 'set', id: 'b', patch: { style: { fill: 'sky' } } },
+      { op: 'set', id: 'a', patch: { x: 42 } },
+      { op: 'set', id: 'c', patch: { y: 30 } },
+    ];
+    expect(doc.apply(edits, { dryRun: true }).ok).toBe(true);
+    expect(doc.apply([...edits, { op: 'set', id: 'b', patch: { w: undefined } }]).ok).toBe(false);
+    expect(doc.toJSON()).toEqual(before);
+    expect(group.value).toBe(original);
+    expect(doc.apply(edits)).toMatchObject({ ok: true, updated: ['a', 'nested', 'b', 'c'] });
+    expect(field.value).toBe(42);
+    expect(group.value).toEqual(doc.get('group'));
+    expect(original?.children?.[0].children?.[0].x).toBe(0);
+    expect(doc.get('nested')!.children![1].style?.fill).toBe('sky');
+    expect(doc.get('c')!.y).toBe(30);
+    expect(doc.childrenSignal('nested').value).toBe(order);
+    expect(doc.itemSignal('d').value).toBe(other);
+    const after = doc.toJSON();
+    expect(doc.undo()).toBe(true);
+    expect(doc.toJSON()).toEqual(before);
+    expect(doc.redo()).toBe(true);
+    expect(doc.toJSON()).toEqual(after);
+  });
+
   it('rolls back every operation when a later operation fails', () => {
     const doc = createDoc(),
       before = doc.toJSON();

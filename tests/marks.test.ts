@@ -16,6 +16,7 @@ import {
 import { markRects } from '../src/core/mark';
 import { toolDefs, toolSchemas } from '../src/agent/toolDefs';
 import { exportSVG } from '../src/porter/svg';
+import { svgItems } from './helpers/svg';
 
 const fellow = { origin: 'agent:fellow' } as const;
 const notes = 'Prepare the room. Exactly 1 trial run before the class starts, then rest.';
@@ -41,7 +42,7 @@ const textBetweenTags = (markup: string) =>
 
 /** Exported rows of one label: `[x, baseline y, text]`, from the exporter's own tspans. */
 function exportedRows(svg: string, id: string): [number, number, string][] {
-  const group = svg.slice(svg.indexOf(`data-ad-id="${id}"`));
+  const group = svgItems(svg).get(id)!;
   const text = group.slice(group.indexOf('<text'), group.indexOf('</text>'));
   const lineHeight = Number(/font-size="([\d.]+)"/.exec(text)![1]) * 1.35;
   const absolute = [
@@ -58,15 +59,14 @@ function exportedRows(svg: string, id: string): [number, number, string][] {
 }
 
 /** The mark group's frame translation and its first path's points. */
-function exportedMark(svg: string, id: string) {
-  const group = svg.slice(svg.indexOf(`data-ad-id="${id}"`));
+function exportedMark(group: string) {
   const [, x, y] = /<g transform="translate\(([-\d.]+) ([-\d.]+)\)/.exec(group)!;
   const d = /<path d="([^"]+)"/.exec(group)![1];
-  const points = [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map((m) => ({
+  const points = [...d.matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)].map((m) => ({
     x: Number(m[1]),
     y: Number(m[2]),
   }));
-  return { x: Number(x), y: Number(y), points, group: group.slice(0, group.indexOf('</g></g>')) };
+  return { x: Number(x), y: Number(y), points };
 }
 
 describe('mark geometry', () => {
@@ -253,7 +253,7 @@ describe('mark geometry', () => {
     }
     // The band is drawn as one closed path, so its corners all join the same way.
     const svg = exportSVG(doc.toJSON(), doc.toJSON().pages[0].items);
-    const bands = [...svg.matchAll(/<path d="([^"]+)" fill="none"[^>]*stroke-width="8"/g)];
+    const bands = [...svg.matchAll(/<path d="([^"<>]+)" fill="none"[^<>]*stroke-width="8"/g)];
     expect(bands).toHaveLength(3);
     for (const [, d] of bands) expect(d.endsWith(' Z'), d).toBe(true);
     // Standalone text has no fill to protect: the marker band stays.
@@ -308,16 +308,18 @@ describe('mark geometry', () => {
         );
         const svg = exportSVG(doc.toJSON(), doc.toJSON().pages[0].items, { theme });
         // Nothing a highlight draws is filled, so the node's own fill is what the label sits on.
-        const drawn = [...svg.matchAll(/data-ad-kind="mark"[^>]*>(.*?)<\/g>/g)].map((m) => m[1]);
+        const items = svgItems(svg);
+        const drawn = [...items.values()].filter((item) => item.includes('data-ad-kind="mark"'));
         expect(drawn).toHaveLength(marks.length);
         for (const markup of drawn) {
           expect(markup).toContain('fill="none"');
           expect(markup).not.toContain('fill-opacity');
         }
         // The tint is the fill at 22% over the paper; ink on it must keep 4.5:1.
-        const node = /data-ad-id="n"[^>]*>.*?<path[^>]* fill="(#[0-9a-fA-F]{6})"/.exec(svg)![1];
-        const ink = /data-ad-id="n".*?<text[^>]* fill="(#[0-9a-fA-F]{6})"/.exec(svg)![1];
-        const paper = /<rect[^>]* fill="(#[0-9a-fA-F]{6})"/.exec(svg)![1];
+        const group = items.get('n')!;
+        const node = /<path[^<>]* fill="(#[0-9a-fA-F]{6})"/.exec(group)![1];
+        const ink = /<text[^<>]* fill="(#[0-9a-fA-F]{6})"/.exec(group)![1];
+        const paper = /<rect[^<>]* fill="(#[0-9a-fA-F]{6})"/.exec(svg)![1];
         const fill = rgb(node).map((value, i) => value * 0.22 + rgb(paper)[i] * 0.78);
         expect(contrast(rgb(ink), fill), `${theme} ${tint}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -718,9 +720,12 @@ describe('mark export', () => {
       r: Math.max(...points.map((p) => p.x)),
       b: Math.max(...points.map((p) => p.y)),
     });
+    const items = svgItems(svg);
     for (const mark of ['highlight', 'underline', 'circle', 'box']) {
-      const out = exportedMark(svg, mark);
-      expect(out.group, mark).toContain('data-ad-kind="mark"');
+      const group = items.get(mark)!;
+      expect(group, mark).toContain('data-ad-kind="mark"');
+      expect(group, mark).not.toContain('<rect x="0" y="-22"');
+      const out = exportedMark(group);
       expect([out.x, out.y]).toEqual([100, 80]);
       const box = union(out.points);
       const first = phrase[0];
@@ -751,8 +756,6 @@ describe('mark export', () => {
       }
     }
     expect(svg).toContain('mix-blend-mode:multiply');
-    // The label sits on the phrase, not at the page origin.
-    expect(svg).not.toMatch(/data-ad-kind="mark"[^]*?<rect x="0" y="-22"/);
   });
 });
 

@@ -1,5 +1,19 @@
 # Design decisions
 
+## 2026-12-12 · Edits keep their read context
+
+Revision zero can describe many drawings, and changing pages need not change the document. A session ID and default destination page accompany the revision on request. The session owns the edit log, placement history and stamps used by descriptions. These are transient. The browser checks the open text field or cell at write time because uncommitted typing has no revision.
+
+A batch validates the input shape before resolving IDs and layout references. Operation indices refer to the caller's list even when individual operations are skipped. Automatic chart layout sees the stored IDs of accepted additions, including connectors. Outside charts, a label keeps its natural size in free space. On a new collision we try wrapping and then move eligible neighbors only when this leaves fixed work clear.
+
+## 2026-12-12 · Reuse geometry and limit copying
+
+Each rendered page has one geometry lookup for its visible items. A draft change invalidates that lookup. Callers of the public routing helpers can mutate their own collections, so those lookups still check the inputs. Fitting and export share the painted bounds, while geometric queries retain the item's shape bounds.
+
+A field-only batch can copy the paths to the edited items and reuse the position index. Changes that can affect other items, custom validation, and lenient batches still use a full draft. Public reads return independent copies in both cases. The toolbar needs only page names and IDs to refresh its navigation.
+
+The default entry defers SVG and raster code until an export. Capture the state synchronously so a later edit or camera change cannot change an in-flight export. Hosts that run offline must precache the emitted modules.
+
 ## 2026-11-30: Charts are laid out again when their boxes change size
 
 The most common correction of an organization chart is a `set` on labels after the leader adds leads and head counts. Agent text patches grow a box to fit its label, so each box grew in place over its neighbors. A box's size now joins the reasons a chart is laid out again: after the operations run, every existing item whose `w` or `h` changed is a resized node, and a resized node in a tree with `trunk: true` lines lays that tree out with the same rules as an added report. The trunks mark the tree, so the correction needs no hint; a batch that sends another hint or `'none'` keeps it off. A tree without trunks is never laid out this way, so a flowchart's label edits behave as before.
