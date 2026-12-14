@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
+
+This release keeps document format 2 and kind catalog 5. Dependencies are unchanged.
 
 Export moves from the header into the toolbar. It is the last item, a diskette icon after a second divider, and `ui.export` drives it as before: `false` omits the item and its divider, one format downloads on click, and two or more open a menu beside the toolbar that stays inside the board. On phones Export stays in Board controls.
 
@@ -11,6 +13,8 @@ With `ui.menu: false`, a host wider than the phone layout has nothing of the edi
 Board controls now leaves the screen when a press outside the editor's controls dismisses it. Its menu stayed painted until an editor control was pressed.
 
 The tool sidebar takes a smaller size on desktop hosts 380px tall or shorter, and its panel always wraps its tools. The internal classes `annie-header-export`, `annie-header-actions`, and `annie-header-end` no longer exist.
+
+The package lockfile matches `0.10.1`. The private MCP example stays `0.1.0`.
 
 ## 0.10.0
 
