@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Export moves from the header into the toolbar. It is the last item, a diskette icon after a second divider, and `ui.export` drives it as before: `false` omits the item and its divider, one format downloads on click, and two or more open a menu beside the toolbar that stays inside the board. On phones Export stays in Board controls.
+
+With `ui.menu: false`, a host wider than the phone layout has nothing of the editor on the board's top edge, so it can place its own control in a top corner. The accent-filled Export button is gone; `--ad-ui-accent`, `--ad-ui-accent-fg`, and `--ad-ui-accent-strong-fg` still color primary dialog buttons and the brand mark, and the `--ad-header-inset-*` tokens still move the header.
+
+The tool sidebar takes a smaller size on desktop hosts 380px tall or shorter, and its panel always wraps its tools. The internal classes `annie-header-export` and `annie-header-actions` no longer exist.
+
 ## 0.10.0
 
 This release keeps document format 2 and kind catalog 5.

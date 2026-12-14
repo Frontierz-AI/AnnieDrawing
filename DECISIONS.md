@@ -1,5 +1,15 @@
 # Design decisions
 
+## 2026-12-14 · Export sits with the tools
+
+Export was the only control at the header's end on desktop hosts, and the board's one accent-filled button. A host that embeds the board, hides the menu and adds its own close or expand control wants that corner. Export is now the last toolbar item, an icon after a second divider, drawn like the other tools; `ui.export` keeps its meaning and decides whether the item and its divider exist. Without the menu the header has no content there and takes no pointer input.
+
+The phone layout keeps Export in Board controls. Its bottom bar holds up to eight tools, and one more would make it scroll at 390px. Board controls therefore stays at the header's end on phones.
+
+The format menu uses the toolbar's popover placement, beside the item and clamped inside the board, so it also fits a host that clips overflow. A trigger hides its tooltip while its menu is open, since both open on the same side.
+
+One more item needed room on short hosts. The sidebar panel no longer has a maximum height: the limit never made tools smaller, it let them spill past the panel. A step at 380px host height gives both layouts their smallest tool size, so a 360px host keeps the sidebar clear of the menu and page chips.
+
 ## 2026-12-12 · Edits keep their read context
 
 Revision zero can describe many drawings, and changing pages need not change the document. A session ID and default destination page accompany the revision on request. The session owns the edit log, placement history and stamps used by descriptions. These are transient. The browser checks the open text field or cell at write time because uncommitted typing has no revision.

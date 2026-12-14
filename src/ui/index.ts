@@ -11,13 +11,13 @@ import { pageId } from '../core/ids';
 import { ANNIE_MIME } from '../porter/json';
 /** PNG, SVG, or AnnieDoc (`json`, saved as `.annie`). */
 export type UiExportFormat = 'png' | 'svg' | 'json';
-/** Header controls. Pass `ui: false` to `createBoard` to omit all editor chrome. */
+/** Optional editor controls. Pass `ui: false` to `createBoard` to omit all editor chrome. */
 export interface UiOptions {
   /** AnnieDrawing control. Default `true`. */
   menu?: boolean;
   /**
-   * Export control. Default `['png', 'svg']`. `false` hides it. Include `'json'` for AnnieDoc.
-   * One format downloads on click; two or more open a menu.
+   * Export control, the last toolbar item. Default `['png', 'svg']`. `false` hides it. Include
+   * `'json'` for AnnieDoc. One format downloads on click; two or more open a menu.
    */
   export?: boolean | UiExportFormat[];
   /** Page chips, add-page, and All pages. Default true. */
@@ -304,8 +304,6 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
   const header = el('header', 'annie-header');
   let brand: HTMLButtonElement | undefined;
   let drawingInput: HTMLInputElement | undefined;
-  let exportButton: HTMLButtonElement | undefined;
-  let chromeButton: HTMLButtonElement;
   if (showMenu) {
     brand = button('Board menu', 'chevron', openMenu, 'annie-brand');
     brand.innerHTML =
@@ -328,26 +326,11 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     };
     header.append(brand);
   }
-  const actions = el('div', 'annie-header-actions');
-  if (formats.length) {
-    exportButton = textButton(
-      'Export',
-      openExport,
-      'annie-button annie-primary annie-header-export',
-    );
-    exportButton.insertAdjacentHTML('afterbegin', icon('download'));
-    if (formats.length > 1) {
-      exportButton.setAttribute('aria-haspopup', 'true');
-      exportButton.setAttribute('aria-expanded', 'false');
-    }
-    actions.append(exportButton);
-  }
-  chromeButton = button('Board controls', 'more', openChrome);
+  const chromeButton = button('Board controls', 'more', openChrome);
   chromeButton.classList.add('annie-chrome');
   chromeButton.setAttribute('aria-haspopup', 'true');
   chromeButton.setAttribute('aria-expanded', 'false');
-  actions.append(chromeButton);
-  header.append(actions);
+  header.append(chromeButton);
   if (!showMenu) header.classList.add('annie-header-end');
   ui.append(header);
   if (drawingInput) ui.append(drawingInput);
@@ -439,6 +422,17 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
     imageButton,
     imageInput,
   );
+  const exportButton = formats.length ? button('Export', 'diskette', openExport) : undefined;
+  if (exportButton) {
+    // Phones keep Export in Board controls so the bottom bar stays tappable.
+    exportButton.classList.add('annie-desktop-tool');
+    exportButton.innerHTML += '<span class="annie-tooltip">Export</span>';
+    if (formats.length > 1) {
+      exportButton.setAttribute('aria-haspopup', 'true');
+      exportButton.setAttribute('aria-expanded', 'false');
+    }
+    toolbar.append(el('div', 'annie-toolbar-divider'), exportButton);
+  }
   ui.append(toolbar);
   const styleDock = el('aside', 'annie-style-dock');
   styleDock.setAttribute('aria-label', 'Selection style');

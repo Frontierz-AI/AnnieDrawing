@@ -302,7 +302,7 @@ for (const width of [1440, 390]) {
         const fit = await page.getByRole('button', { name: 'Fit drawing' }).boundingBox();
         expect(box!.x + box!.width).toBeCloseTo(fit!.x + fit!.width, 0);
         expect(box!.y + box!.height).toBeLessThan(anchor!.y);
-      } else if (name === 'Export' || name === 'Board controls') {
+      } else if (name === 'Board controls') {
         expect(box!.y).toBeGreaterThan(anchor!.y);
         expect(box!.x + box!.width).toBeCloseTo(anchor!.x + anchor!.width, 0);
         expect(box!.x).toBeGreaterThanOrEqual(0);
@@ -322,7 +322,7 @@ for (const width of [1440, 390]) {
       await expect(panel).toBeVisible();
       if (name === 'Board controls')
         await page.getByRole('button', { name: 'Select', exact: true }).click();
-      else await page.mouse.click(width / 2, name === 'Export' ? 400 : 150);
+      else await page.mouse.click(width / 2, 150);
       await expect(panel).toBeHidden();
       await trigger.click();
       await expect(panel).toBeVisible();

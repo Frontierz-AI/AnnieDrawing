@@ -85,7 +85,10 @@ export interface BoardOptions {
   readonly?: boolean;
   /** `'light'` when omitted, `'dark'`, or `'auto'` for `prefers-color-scheme`. */
   theme?: 'light' | 'dark' | 'auto';
-  /** `false` omits chrome. An object keeps the tools and sets the header. Default `true`. */
+  /**
+   * `false` omits chrome. An object keeps the tools and sets the menu, Export, and page chips.
+   * Default `true`.
+   */
   ui?: boolean | UiOptions;
   kinds?: KindDef[];
   autosaveKey?: string;
