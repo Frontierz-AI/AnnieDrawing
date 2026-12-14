@@ -22,6 +22,11 @@ export interface UiOptions {
   export?: boolean | UiExportFormat[];
   /** Page chips, add-page, and All pages. Default true. */
   pages?: boolean;
+  /**
+   * A host element the editor places last at the header's end, after Board controls, and returns
+   * to its place on `destroy`. The host styles it and handles its events.
+   */
+  headerEnd?: HTMLElement;
 }
 const defaultExportFormats: UiExportFormat[] = ['png', 'svg'];
 function exportFormats(value: UiOptions['export']): UiExportFormat[] {
@@ -331,7 +336,17 @@ export function mountUI(board: Board, options: UiOptions = {}): () => void {
   chromeButton.setAttribute('aria-haspopup', 'true');
   chromeButton.setAttribute('aria-expanded', 'false');
   header.append(chromeButton);
-  if (!showMenu) header.classList.add('annie-header-end');
+  const { headerEnd } = options;
+  if (headerEnd) {
+    const parent = headerEnd.parentNode;
+    const next = headerEnd.nextSibling;
+    header.append(headerEnd);
+    unsubs.push(() => {
+      if (headerEnd.parentNode !== header) return;
+      if (parent) parent.insertBefore(headerEnd, next?.parentNode === parent ? next : null);
+      else headerEnd.remove();
+    });
+  }
   ui.append(header);
   if (drawingInput) ui.append(drawingInput);
   // Autosave problems stay visible until a save succeeds; a conflict asks which version to keep.

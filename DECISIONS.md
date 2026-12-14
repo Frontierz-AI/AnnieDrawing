@@ -1,5 +1,17 @@
 # Design decisions
 
+## 2026-12-14 · The header places a host control
+
+A host that hides the menu puts a control of its own, usually close, in the board's top end corner. On small boards Board controls stands in that corner too, and the two did not line up. The editor moves and resizes its button in steps (48px, then 40px on short boards, at an inset that changes with them), and a host cannot follow those steps from outside the root, where the board's container queries and variables do not reach. `--ad-header-inset-end` kept the corner free but left one row with two owners.
+
+`ui.headerEnd` gives the row one owner. The host hands over its element and the editor places it last in the header's flex row, so its position, gap, and centering come from the layout that places Board controls. The editor sets nothing on the element and returns it on `destroy` to the same parent and sibling position, because hosts recreate boards in one container and look the element up there. The header now packs its items at the end and the menu pushes them there with an automatic margin, which keeps Board controls and the element together and needs no class for a header without a menu.
+
+A stretched flex item resolves `aspect-ratio` against the row only when the row's height is definite. The header therefore has a fixed height where Board controls shows and beside the menu at its full size. It keeps an automatic one when the host element is alone, and beside the smaller menu of a short desktop host, which is lower than a 40px control: there the element keeps its own size.
+
+An element in the slot may read `--ad-ui-bg`, `--ad-ui-surface`, `--ad-ui-border`, `--ad-ui-text`, and `--ad-shadow`. They were internal. The alternative is a host that copies the light and dark values and drifts when the chrome changes, so their names and roles are now a contract for reading. Setting them stays unsupported: the theme rules on the root override a value the host sets above it.
+
+Board controls kept its flex display when closed, so a press outside the editor's controls dismissed the popover and left it painted. Its layout now applies only while it is open.
+
 ## 2026-12-14 · Export sits with the tools
 
 Export was the only control at the header's end on desktop hosts, and the board's one accent-filled button. A host that embeds the board, hides the menu and adds its own close or expand control wants that corner. Export is now the last toolbar item, an icon after a second divider, drawn like the other tools; `ui.export` keeps its meaning and decides whether the item and its divider exist. Without the menu the header has no content there and takes no pointer input.

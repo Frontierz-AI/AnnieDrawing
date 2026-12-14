@@ -85,7 +85,7 @@
   );
   top: max(var(--ad-edge), env(safe-area-inset-top, 0px));
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   min-width: 0;
   pointer-events: none;
@@ -93,13 +93,18 @@
 .annie-header > * {
   pointer-events: auto;
 }
-.annie-header-end {
-  justify-content: flex-end;
+/* A stretched host element sizes itself by aspect ratio only in a row of fixed height: here the
+   menu's, at its full size, and Board controls' in the phone layouts below. */
+@container board ((min-width: 701px) and (min-height: 641px)) {
+  .annie-header:has(> .annie-brand) {
+    height: 46px;
+  }
 }
 .annie-brand {
   display: flex;
   align-items: center;
   gap: 9px;
+  margin-inline-end: auto;
   padding: 6px 10px 6px 6px;
   color: var(--ad-ui-text);
   background: var(--ad-ui-bg);
@@ -687,7 +692,7 @@
   width: 20px;
   height: 20px;
 }
-.annie-chrome-popover {
+.annie-chrome-popover:popover-open {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -973,6 +978,7 @@
   }
   .annie-header {
     gap: 8px;
+    height: 48px;
   }
   .annie-brand {
     height: 48px;
@@ -1109,6 +1115,7 @@
     --ad-panel-pad: 10px;
     --ad-dock-clearance: 170px;
   }
+  .annie-header,
   .annie-brand,
   .annie-icon-button.annie-chrome {
     height: 40px;
