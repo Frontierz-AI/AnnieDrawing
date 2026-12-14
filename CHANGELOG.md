@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.1
+
+This release keeps document format 2 and kind catalog 5. Dependencies are unchanged.
+
+Export moves from the header into the toolbar. It is the last item, a diskette icon after a second divider, and `ui.export` drives it as before: `false` omits the item and its divider, one format downloads on click, and two or more open a menu beside the toolbar that stays inside the board. On phones Export stays in Board controls.
+
+With `ui.menu: false`, a host wider than the phone layout has nothing of the editor on the board's top edge, so it can place its own control in a top corner. The accent-filled Export button is gone; `--ad-ui-accent`, `--ad-ui-accent-fg`, and `--ad-ui-accent-strong-fg` still color primary dialog buttons and the brand mark, and the `--ad-header-inset-*` tokens still move the header.
+
+`ui.headerEnd` is a header slot for one host element, such as a close button. The editor places it last in the header, after Board controls, in every layout, and `destroy()` returns it to where it was. The header row has a fixed height where Board controls shows and beside the full-size menu, so an element with `align-self: stretch; aspect-ratio: 1` is a square the size of Board controls. The element may read `--ad-ui-bg`, `--ad-ui-surface`, `--ad-ui-border`, `--ad-ui-text`, and `--ad-shadow` to match the chrome in both themes. See [Header slot](docs/api.md#header-slot).
+
+Board controls now leaves the screen when a press outside the editor's controls dismisses it. Its menu stayed painted until an editor control was pressed.
+
+The tool sidebar takes a smaller size on desktop hosts 380px tall or shorter, and its panel always wraps its tools. The internal classes `annie-header-export`, `annie-header-actions`, and `annie-header-end` no longer exist.
+
+The package lockfile matches `0.10.1`. The private MCP example stays `0.1.0`.
+
 ## 0.10.0
 
 This release keeps document format 2 and kind catalog 5.

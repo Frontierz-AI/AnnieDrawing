@@ -370,6 +370,15 @@ test('pointer excludes editor controls and becomes historical after touch or can
   expect(await read()).toMatchObject({ inside: true });
   await page.getByRole('button', { name: 'Select', exact: true }).hover();
   expect(await read()).toMatchObject({ inside: false });
+  const exportButton = page.getByRole('button', { name: 'Export', exact: true });
+  await page.mouse.move(400, 300);
+  await exportButton.hover();
+  expect(await read()).toMatchObject({ inside: false });
+  await exportButton.click();
+  await page.mouse.move(400, 300);
+  await page.getByRole('button', { name: 'PNG Image', exact: true }).hover();
+  expect(await read()).toMatchObject({ inside: false });
+  await page.keyboard.press('Escape');
   await page.mouse.move(400, 300);
   await root.dispatchEvent('pointercancel', { pointerId: 1, pointerType: 'mouse' });
   expect(await read()).toMatchObject({ inside: false });

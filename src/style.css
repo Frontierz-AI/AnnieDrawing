@@ -85,22 +85,26 @@
   );
   top: max(var(--ad-edge), env(safe-area-inset-top, 0px));
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
-  gap: 16px;
   min-width: 0;
   pointer-events: none;
 }
 .annie-header > * {
   pointer-events: auto;
 }
-.annie-header-end {
-  justify-content: flex-end;
+/* A stretched host element sizes itself by aspect ratio only in a row of fixed height: here the
+   menu's, at its full size, and Board controls' in the phone layouts below. */
+@container board ((min-width: 701px) and (min-height: 641px)) {
+  .annie-header:has(> .annie-brand) {
+    height: 46px;
+  }
 }
 .annie-brand {
   display: flex;
   align-items: center;
   gap: 9px;
+  margin-inline-end: auto;
   padding: 6px 10px 6px 6px;
   color: var(--ad-ui-text);
   background: var(--ad-ui-bg);
@@ -135,11 +139,6 @@
   letter-spacing: -0.55px;
   font-weight: 800;
   white-space: nowrap;
-}
-.annie-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .annie-icon-button.annie-chrome {
   display: none;
@@ -197,10 +196,6 @@
 .annie-button-icon {
   display: flex;
 }
-.annie-button svg {
-  width: 20px;
-  height: 20px;
-}
 .annie-icon-button {
   background: none;
   border: 0;
@@ -237,7 +232,6 @@
   flex-direction: column;
   gap: var(--ad-tool-gap);
   align-items: center;
-  max-height: calc(100% - var(--ad-dock-clearance));
 }
 .annie-toolbar .annie-icon-button {
   width: var(--ad-tool);
@@ -284,8 +278,7 @@
   pointer-events: none;
   visibility: hidden;
 }
-.annie-icon-button:hover > .annie-tooltip,
-.annie-icon-button:focus-visible > .annie-tooltip {
+.annie-icon-button:not([aria-expanded='true']):is(:hover, :focus-visible) > .annie-tooltip {
   visibility: visible;
 }
 .annie-popover {
@@ -699,7 +692,7 @@
   width: 20px;
   height: 20px;
 }
-.annie-chrome-popover {
+.annie-chrome-popover:popover-open {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -869,9 +862,6 @@
     --ad-panel-pad: 10px;
     --ad-dock-clearance: 120px;
   }
-  .annie-ui-bars .annie-header {
-    gap: 10px;
-  }
   .annie-ui-bars .annie-brand {
     padding: 4px 8px 4px 4px;
     gap: 6px;
@@ -887,14 +877,6 @@
   }
   .annie-ui-bars .annie-brand-name {
     font-size: 15px;
-  }
-  .annie-ui-bars .annie-header-actions .annie-button {
-    height: var(--ad-ctrl);
-    padding: 0 10px;
-  }
-  .annie-ui-bars .annie-button svg {
-    width: var(--ad-ctrl-icon);
-    height: var(--ad-ctrl-icon);
   }
   .annie-ui-bars .annie-icon-button {
     width: var(--ad-ctrl);
@@ -965,6 +947,22 @@
     --ad-dock-clearance: 96px;
   }
 }
+/* The sidebar's last step: it still fits the board, and clears the menu and the page chips. */
+@container board ((max-height: 380px) and (min-width: 1024px)) {
+  .annie-ui:not(.annie-ui-bars) {
+    --ad-tool: 30px;
+    --ad-tool-pad: 3px;
+    --ad-tool-gap: 0px;
+    --ad-tool-icon: 16px;
+  }
+  .annie-ui-bars {
+    --ad-tool: 27px;
+  }
+  .annie-ui-bars .annie-tool-corner {
+    right: 3px;
+    bottom: 3px;
+  }
+}
 @container board ((max-width: 700px) or ((max-width: 1023px) and (max-height: 640px))) {
   .annie-ui {
     --ad-inset: 12px;
@@ -980,6 +978,7 @@
   }
   .annie-header {
     gap: 8px;
+    height: 48px;
   }
   .annie-brand {
     height: 48px;
@@ -993,19 +992,12 @@
   .annie-brand > svg {
     margin: 0;
   }
-  .annie-header-actions .annie-button {
-    height: 48px;
-    padding: 0 12px;
-    font-size: 14px;
-    border-radius: 13px;
-  }
   .annie-icon-button.annie-chrome {
     display: inline-flex;
     width: 48px;
     height: 48px;
     border-radius: 13px;
   }
-  .annie-header-export,
   .annie-footer {
     display: none;
   }
@@ -1016,7 +1008,6 @@
     right: auto;
     width: max-content;
     max-width: calc(100% - 16px);
-    max-height: none;
     transform: translateX(-50%);
     flex-direction: row;
     overflow-x: auto;
@@ -1124,8 +1115,8 @@
     --ad-panel-pad: 10px;
     --ad-dock-clearance: 170px;
   }
+  .annie-header,
   .annie-brand,
-  .annie-header-actions .annie-button,
   .annie-icon-button.annie-chrome {
     height: 40px;
   }
@@ -1160,9 +1151,6 @@
   .annie-brand-mark svg {
     width: 24px;
     height: 24px;
-  }
-  .annie-header-actions .annie-button {
-    padding: 0 10px;
   }
 }
 @media (max-width: 1023px) {

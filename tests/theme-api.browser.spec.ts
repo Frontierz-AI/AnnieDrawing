@@ -52,8 +52,12 @@ async function colors(page: Page): Promise<Colors> {
   const take = async (name: string, selector: string, property: string) => {
     result[name] = parse(await read(selector, property));
   };
-  await take('export', '.annie-header-export', 'background-color');
-  await take('exportText', '.annie-header-export', 'color');
+  // The rename dialog holds a primary button.
+  await page.getByRole('tab', { selected: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Rename page' }).click();
+  await take('primary', '.annie-primary', 'background-color');
+  await take('primaryText', '.annie-primary', 'color');
+  await page.keyboard.press('Escape');
   await take('brand', '.annie-brand-mark', 'background-color');
   await take(
     'pressedTool',
@@ -98,8 +102,8 @@ function expectColor(actual: RGBA | undefined, expected: RGBA, name: string) {
 
 const ACCENT: RGBA = [5, 217, 171, 255];
 const LIGHT_DEFAULTS: Colors = {
-  export: ACCENT,
-  exportText: [16, 54, 57, 255],
+  primary: ACCENT,
+  primaryText: [16, 54, 57, 255],
   brand: ACCENT,
   pressedTool: [5, 217, 171, 0x30],
   pageTab: [5, 217, 171, 0x25],
@@ -139,7 +143,7 @@ for (const theme of ['light', 'dark', 'auto'] as const) {
         .style.setProperty('--ad-ui-accent', '#7c3aed'),
     );
     const c = await colors(page);
-    expectColor(c.export, PURPLE, 'export');
+    expectColor(c.primary, PURPLE, 'primary');
     expectColor(c.brand, PURPLE, 'brand');
     expectColor(c.editing, PURPLE, 'editing');
     expectColor(c.pressedTool, [124, 58, 237, 0x30], 'pressedTool');
@@ -165,8 +169,8 @@ test('a host stylesheet rule and the other tokens win over the theme defaults', 
     }`,
   );
   const c = await colors(page);
-  expectColor(c.export, PURPLE, 'export');
-  expectColor(c.exportText, [255, 255, 255, 255], 'exportText');
+  expectColor(c.primary, PURPLE, 'primary');
+  expectColor(c.primaryText, [255, 255, 255, 255], 'primaryText');
   expectColor(c.pressedTool, [10, 20, 30, 127.5], 'pressedTool');
   expectColor(c.marqueeFill, [10, 20, 30, 127.5], 'marqueeFill');
   expectColor(c.marqueeStroke, [200, 0, 100, 255], 'marqueeStroke');
@@ -180,36 +184,35 @@ for (const theme of ['light', 'dark'] as const) {
     page,
   }) => {
     await mount(page, { theme });
-    const button = page.locator('.annie-header-export');
-    /** Text color of the button and the color its icon draws with. */
+    await page.getByRole('tab', { selected: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename page' }).click();
+    const button = page.getByRole('button', { name: 'Save name', exact: true });
+    const color = () => button.evaluate((element) => getComputedStyle(element).color);
     const hovered = async () => {
       await page.mouse.move(2, 2);
       await button.hover();
-      return button.evaluate((element) => {
-        const icon = element.querySelector('svg');
-        return [getComputedStyle(element).color, icon ? getComputedStyle(icon).color : ''];
-      });
+      return color();
     };
     // Without the token the hover keeps the 0.8.0 text color, the one the button rests with.
-    const resting = await button.evaluate((element) => getComputedStyle(element).color);
+    const resting = await color();
     expect(resting).toBe('rgb(16, 54, 57)');
-    await expect.poll(hovered).toEqual([resting, resting]);
+    await expect.poll(hovered).toBe(resting);
     await page.evaluate(() => {
       const host = document.querySelector<HTMLElement>('#theme-host')!;
       host.style.setProperty('--ad-ui-accent', '#f5d0a9');
       host.style.setProperty('--ad-ui-accent-strong', '#7a3b00');
       host.style.setProperty('--ad-ui-accent-strong-fg', '#fff');
     });
-    await expect.poll(hovered).toEqual(['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
+    await expect.poll(hovered).toBe('rgb(255, 255, 255)');
     // Off the button the text is the accent foreground again.
     await page.mouse.move(2, 2);
-    await expect
-      .poll(() => button.evaluate((element) => getComputedStyle(element).color))
-      .toBe(resting);
+    await expect.poll(color).toBe(resting);
   });
 }
 
-test('--ad-header-inset-end moves the header actions and nothing else', async ({ page }) => {
+test('--ad-header-inset-end moves Board controls and nothing else', async ({ page }) => {
+  // Board controls is the header's end content, and only narrow hosts show it.
+  await page.setViewportSize({ width: 700, height: 900 });
   await mount(page);
   const boxes = () =>
     page.evaluate(() => {
@@ -219,7 +222,7 @@ test('--ad-header-inset-end moves the header actions and nothing else', async ({
       };
       const ui = document.querySelector('.annie-ui')!;
       return {
-        actions: box(document.querySelector('.annie-header-actions')!),
+        controls: box(document.querySelector('.annie-chrome')!),
         brand: box(document.querySelector('.annie-brand')!),
         chrome: [...ui.children]
           .filter((element) => !element.classList.contains('annie-header'))
@@ -235,8 +238,8 @@ test('--ad-header-inset-end moves the header actions and nothing else', async ({
       .style.setProperty('--ad-header-inset-end', '100px'),
   );
   const after = await boxes();
-  expect(after.actions[0]).toBe(before.actions[0] - 100);
-  expect(after.actions.slice(1)).toEqual(before.actions.slice(1));
+  expect(after.controls[0]).toBe(before.controls[0] - 100);
+  expect(after.controls.slice(1)).toEqual(before.controls.slice(1));
   expect(after.brand).toEqual(before.brand);
   expect(after.chrome).toEqual(before.chrome);
   expect(after.root).toEqual(before.root);
@@ -247,5 +250,5 @@ test('--ad-header-inset-end moves the header actions and nothing else', async ({
   );
   const both = await boxes();
   expect(both.brand[0]).toBe(before.brand[0] + 50);
-  expect(both.actions).toEqual(after.actions);
+  expect(both.controls).toEqual(after.controls);
 });

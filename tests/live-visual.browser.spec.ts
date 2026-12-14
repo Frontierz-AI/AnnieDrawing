@@ -38,7 +38,7 @@ test('desktop keeps essential controls visible and groups secondary tools', asyn
     items: [],
   });
   const toolbar = page.locator('.annie-toolbar');
-  await expect(toolbar.getByRole('button')).toHaveCount(8);
+  await expect(toolbar.getByRole('button')).toHaveCount(9);
   await expect(toolbar.getByRole('button', { name: 'Select', exact: true })).toHaveAttribute(
     'aria-keyshortcuts',
     /v/i,
@@ -181,6 +181,34 @@ test('short desktop without menu and pages uses a middle tool size until 500px',
   expect(compact.tool).toBeLessThan(mid.tool);
   expect(compact.icon).toBeLessThanOrEqual(20);
 });
+
+for (const [bars, ui] of [
+  ['with the menu and page chips', true],
+  ['without bars', { menu: false, export: ['png', 'svg'], pages: false }],
+] as const) {
+  test(`a 360px tall desktop host fits the tool sidebar ${bars}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 360 });
+    await page.goto('/?blank');
+    await page.waitForFunction(() => !!window.__anniedrawing?.[0]);
+    await page.evaluate(async (ui) => {
+      for (const board of [...(window.__anniedrawing ?? [])]) board.destroy();
+      document.body.innerHTML = '<main id="chrome-fixture" style="position:fixed;inset:0"></main>';
+      const { createBoard } = await import('/src/board.ts' as string);
+      createBoard(document.querySelector('#chrome-fixture')!, { exposeGlobal: true, ui });
+    }, ui);
+    await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible();
+    const clear = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+      const toolbar = rect('.annie-toolbar')!;
+      return {
+        above: toolbar.top - (rect('.annie-brand')?.bottom ?? 0),
+        below: (rect('.annie-pages')?.top ?? innerHeight) - toolbar.bottom,
+      };
+    });
+    expect(clear.above).toBeGreaterThan(0);
+    expect(clear.below).toBeGreaterThan(0);
+  });
+}
 
 test('chrome preview pages open a full editor and a board without bars', async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
